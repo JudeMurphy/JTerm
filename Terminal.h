@@ -1,0 +1,30 @@
+#pragma once
+#include <vterm.h>
+
+enum { HistoryLimit = 4096, Background = 0x11151C, Foreground = 0xDFE6F1 };
+typedef struct {
+    int cols;
+    bool reverse;
+    void *cells;
+} Line;
+
+typedef struct {
+    VTerm *vt;
+    VTermState *state;
+    VTermScreen *screen;
+    int rows, cols, history, head, offset, mouse, cursorShape;
+    bool cursorVisible, alternate, bell;
+    int query;
+    int limit;
+    uint32_t foreground, background, cursor, selection;
+    unsigned long long scrolled;
+    Line lines[HistoryLimit];
+} Terminal;
+
+void terminalInit(Terminal *, int rows, int cols);
+void terminalClear(Terminal *);
+void terminalFree(Terminal *);
+void terminalResize(Terminal *, int rows, int cols);
+void terminalFeed(Terminal *, const char *, size_t);
+VTermScreenCell terminalCell(Terminal *, int row, int col);
+uint32_t terminalRGB(Terminal *, VTermColor);

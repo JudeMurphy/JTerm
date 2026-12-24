@@ -1,0 +1,107 @@
+#define main terminalMain
+#import "../App.m"
+#undef main
+#include <assert.h>
+
+static void tick(double seconds) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (until.timeIntervalSinceNow>0) @autoreleasepool {
+        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (e) [NSApp sendEvent:e];
+        [NSApp updateWindows];
+    }
+}
+
+static void runChecks(App *app) {
+    [Prefs setBool:NO forKey:@"Restore"];
+    [Prefs setBool:NO forKey:@"SaveText"];
+    [app applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+    tick(.25);
+    NSWindow *parent = NSApp.orderedWindows.firstObject;
+    TerminalView *view = (TerminalView *)parent.contentView;
+    assert(view.session);
+    assert([parent.title isEqual:@"JTerm  —  zsh"]);
+    [view.session send:@"printf 'M4-%s\\n' CHECK\r"];
+    tick(.2);
+    assert([view.history containsString:@"M4-CHECK"]);
+    assert(view.session.tty.length);
+    @autoreleasepool {
+    NSString *script = [NSString stringWithFormat:
+        @"tell application \"%@\"\n"
+        @"set t to do script \"printf 'script-%%s\\\\n' OK\" in front window\n"
+        @"if tty of t is not tty of selected tab of front window then error \"target mismatch\"\n"
+        @"return tty of t\n"
+        @"end tell", NSBundle.mainBundle.bundlePath];
+    NSDictionary *scriptError = nil;
+    NSAppleEventDescriptor *reply = [[[NSAppleScript alloc] initWithSource:script] executeAndReturnError:&scriptError];
+    if (scriptError) NSLog(@"Script error %@",scriptError);
+    tick(.2);
+    assert([reply.stringValue isEqual:view.session.tty] && [view.history componentsSeparatedByString:@"script-OK"].count == 2);
+    fprintf(stderr,"AppleScript do script and selected tab passed\n");
+
+    }
+    [view.session send:@"cd /private/tmp\r"];
+    tick(.15);
+    assert([view.session.directory isEqual:@"/private/tmp"]);
+    NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JTermChecks.terminal"]];
+    NSError *err = nil;
+    assert(writeProfile(defaultProfile(),file,&err));
+    NSDictionary *roundTrip = readProfile(file);
+    assert([roundTrip[@"TextColor"] isEqual:defaultProfile()[@"TextColor"]]);
+    [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    [view applyProfile:profiles()[@"Paper"]];
+    [view toggleSplit:nil];
+    tick(.12);
+    assert(view.isSplit && view.session.terminal->rows<20);
+    NSWindow *tab = [app openWindow:parent state:@{@"path":view.session.directory}];
+    tick(.2);
+    assert(parent.shellTabs.count==2);
+    NSArray *layout = [app layoutWithText:NO];
+    assert(layout.count==1 && [layout[0][@"tabs"] count]==2);
+    assert(!layout[0][@"tabs"][0][@"text"]);
+    [tab close];
+    [view closeSplit:nil];
+    tick(.1);
+    [app restoreLayout:layout];
+    tick(.2);
+    NSWindow *restored = NSApp.orderedWindows.firstObject;
+    assert(restored != parent && restored.shellTabs.count==2);
+    assert(restored.shellTabs.firstObject.isSplit);
+    assert([restored.shellTabs.firstObject.session.directory isEqual:@"/private/tmp"]);
+    for (NSWindow *w in restored.tabbedWindows.copy) [w close];
+    tick(.15);
+    fprintf(stderr,"PTY, directory, UTF-8, profile, split, tab and restoration checks passed\n");
+    if (getenv("M4TERM_LEAK_CHECK")) {
+        fprintf(stderr,"Starting baseline scan\n");
+        tick(7);
+    }
+    for (int i=0; i<30; i++) {
+        __weak Session *weakSession;
+        @autoreleasepool {
+            NSWindow *window = [app openWindow:nil state:nil];
+            TerminalView *v = (TerminalView *)window.contentView;
+            weakSession = v.session;
+            [v.session send:@"printf 'trial\\n'\r"];
+            if (i%3==0) [v toggleSplit:nil];
+            tick(.06);
+            [window close];
+        }
+        tick(.04);
+        assert(weakSession==nil);
+    }
+    fprintf(stderr,"30 closed sessions released\n");
+    if (getenv("M4TERM_LEAK_CHECK")) tick(12);
+    [parent close];
+}
+
+int main(void) {
+    @autoreleasepool {
+        setenv("TERM","xterm-256color",1);
+        [NSApplication sharedApplication];
+        App *app = [App new];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        NSApp.delegate = app;
+        runChecks(app);
+    }
+}

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="JTerm" xmlns:xi="http://www.w3.org/2001/XInclude">
+  <xi:include href="file:///System/Library/ScriptingDefinitions/CocoaStandard.sdef" xpointer="xpointer(/dictionary/suite)"/>
+  <suite name="Terminal Suite" code="M4tm" description="JTerm windows and shells">
+    <enumeration name="saveable file format" code="M4sf">
+      <enumerator name="plain text" code="TEXT"/>
+    </enumeration>
+    <command name="do script" code="M4tmdosc" description="Run a command in a new shell or an explicit target tab.">
+      <cocoa class="RunShellCommand"/>
+      <direct-parameter type="text" optional="yes"/>
+      <parameter name="in" code="kfil" type="specifier" optional="yes"><cocoa key="Target"/></parameter>
+      <result type="tab"/>
+    </command>
+    <class-extension extends="window">
+      <element type="tab" access="r"><cocoa key="shellTabs"/></element>
+      <property name="selected tab" code="sttb" type="tab"><cocoa key="currentShell"/></property>
+    </class-extension>
+    <class name="tab" code="ttab" plural="tabs" description="A terminal session">
+      <cocoa class="TerminalView"/>
+      <property name="contents" code="pcnt" type="text" access="r"><cocoa key="visibleText"/></property>
+      <property name="history" code="hist" type="text" access="r"><cocoa key="history"/></property>
+      <property name="busy" code="busy" type="boolean" access="r"><cocoa key="shellBusy"/></property>
+      <property name="tty" code="ttty" type="text" access="r"><cocoa key="shellTTY"/></property>
+      <property name="processes" code="prcs" type="text" list="yes" access="r"><cocoa key="shellProcesses"/></property>
+      <property name="selected" code="selc" type="boolean"><cocoa key="shellSelected"/></property>
+      <property name="custom title" code="titl" type="text"><cocoa key="shellTitle"/></property>
+      <property name="working directory" code="wdir" type="text" access="r"><cocoa key="shellDirectory"/></property>
+    </class>
+  </suite>
+</dictionary>

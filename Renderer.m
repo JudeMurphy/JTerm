@@ -1,0 +1,219 @@
+#import "Renderer.h"
+#import <Metal/Metal.h>
+#import <CoreText/CoreText.h>
+
+typedef struct {
+    uint16_t x, y;
+    uint32_t ink, paper, style;
+} Cell;
+typedef struct {
+    uint32_t left, top, width, height, cols, rows, background, cursor;
+} Layout;
+typedef struct {
+    uint32_t chars[VTERM_MAX_CHARS_PER_CELL];
+    int font, width;
+} GlyphKey;
+
+NSString *cellString(VTermScreenCell cell) {
+    if (!cell.chars[0]) return @" ";
+    if (cell.chars[0] == UINT32_MAX) return @"";
+    if (cell.chars[0] < 128 && !cell.chars[1]) {
+        static NSString *ascii[128];
+        unsigned ch = cell.chars[0];
+        if (!ascii[ch]) ascii[ch] = [NSString stringWithFormat:@"%c",ch];
+        return ascii[ch];
+    }
+    int n = 0;
+    while (n < VTERM_MAX_CHARS_PER_CELL && cell.chars[n]) n++;
+    return [[NSString alloc] initWithBytes:cell.chars length:n*4 encoding:NSUTF32LittleEndianStringEncoding] ?: @"�";
+}
+
+@implementation Renderer {
+    CAMetalLayer *_layer;
+    id<MTLCommandQueue> _queue;
+    id<MTLRenderPipelineState> _pipeline;
+    id<MTLTexture> _atlas;
+    NSMutableDictionary<NSData *, NSNumber *> *_glyphs;
+    NSFont *_fonts[4];
+    int _width, _height, _next, _across, _capacity;
+    uint32_t _ascii[4][128];
+    CGContextRef _bitmap;
+    id<MTLBuffer> _grids[3];
+    id<MTLCommandBuffer> _frames[3];
+    int _frame;
+}
+
+- (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error {
+    if (!(self = [super init])) return nil;
+    _layer = layer;
+    _layer.device = MTLCreateSystemDefaultDevice();
+    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _layer.opaque = YES;
+    _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
+    // Shaders and command submission are shared by all tabs on the M4.
+    static id<MTLCommandQueue> queue;
+    static id<MTLRenderPipelineState> pipeline;
+    if (!queue) queue = [_layer.device newCommandQueue];
+    _queue = queue;
+    if (pipeline) { _pipeline = pipeline; return self; }
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"Grid" withExtension:@"metal"];
+    NSString *src = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:error];
+    if (!src) return nil;
+    id<MTLLibrary> library = [_layer.device newLibraryWithSource:src options:nil error:error];
+    if (!library) return nil;
+    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+    desc.vertexFunction = [library newFunctionWithName:@"canvas"];
+    desc.fragmentFunction = [library newFunctionWithName:@"terminal"];
+    desc.colorAttachments[0].pixelFormat = _layer.pixelFormat;
+    _pipeline = [_layer.device newRenderPipelineStateWithDescriptor:desc error:error];
+    if (!_pipeline) return nil;
+    pipeline = _pipeline;
+    return self;
+}
+
+- (void)resetAtlasForCells:(int)count {
+    memset(_ascii, 0, sizeof _ascii);
+    _glyphs = [NSMutableDictionary dictionary];
+    _next = 1;
+    int side = MAX(1024, _height * 24);
+    while ((side / (_width*2)) * (side / _height) <= count) side += 256;
+    _across = side / (_width*2);
+    _capacity = _across * (side / _height);
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:side height:side mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead;
+    _atlas = [_layer.device newTextureWithDescriptor:desc];
+}
+
+- (void)setFontSize:(CGFloat)points scale:(CGFloat)scale {
+    _layer.contentsScale = scale;
+    for (int i = 0; i < 2; i++) {
+        _fonts[i] = [NSFont monospacedSystemFontOfSize:points*scale weight:i ? NSFontWeightBold : NSFontWeightRegular];
+        NSFont *custom = [NSFont fontWithName:_fontName size:points*scale];
+        if (custom) _fonts[i] = i ? [NSFontManager.sharedFontManager convertFont:custom toHaveTrait:NSBoldFontMask] : custom;
+        _fonts[i+2] = [NSFontManager.sharedFontManager convertFont:_fonts[i] toHaveTrait:NSItalicFontMask];
+    }
+    _width = ceil([@"M" sizeWithAttributes:@{NSFontAttributeName:_fonts[0]}].width);
+    _height = ceil(points * scale * 1.38);
+    _cellSize = NSMakeSize(_width/scale, _height/scale);
+    if (_bitmap) CGContextRelease(_bitmap);
+    _bitmap = CGBitmapContextCreate(NULL, _width*2, _height, 8, 0, NSColorSpace.sRGBColorSpace.CGColorSpace,
+                                    kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGContextSetShouldSmoothFonts(_bitmap, false);
+    [self resetAtlasForCells:0];
+}
+
+- (void)dealloc {
+    if (_bitmap) CGContextRelease(_bitmap);
+}
+
+- (uint32_t)glyph:(VTermScreenCell)cell {
+    int font = cell.attrs.bold + 2 * cell.attrs.italic;
+    unsigned ch = cell.chars[0];
+    BOOL ascii = ch < 128 && !cell.chars[1] && cell.width == 1;
+    if (ascii && _ascii[font][ch]) return _ascii[font][ch];
+    NSData *key = nil;
+    if (!ascii) {
+        GlyphKey k = {.font=font, .width=cell.width};
+        for (int i=0; i<VTERM_MAX_CHARS_PER_CELL && cell.chars[i]; i++) k.chars[i] = cell.chars[i];
+        key = [NSData dataWithBytes:&k length:sizeof k];
+        NSNumber *hit = _glyphs[key];
+        if (hit) return hit.unsignedIntValue;
+    }
+    if (_next >= _capacity) return 0;
+    NSFont *face = _fonts[font];
+    NSAttributedString *s = [[NSAttributedString alloc] initWithString:cellString(cell)
+        attributes:@{NSFontAttributeName:face, NSForegroundColorAttributeName:NSColor.whiteColor}];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)s);
+    CGFloat advance = CTLineGetTypographicBounds(line,NULL,NULL,NULL);
+    CGFloat w = _width * cell.width;
+    CGFloat baseline = round((_height - face.ascender - face.descender)/2);
+    CGContextClearRect(_bitmap, CGRectMake(0,0,_width*2,_height));
+    CGContextSetTextMatrix(_bitmap,CGAffineTransformIdentity);
+    CGContextSetTextPosition(_bitmap,MAX(0,round((w-advance)/2)),baseline);
+    CTLineDraw(line,_bitmap);
+    CFRelease(line);
+    int slot = _next++;
+    int x = (slot % _across)*_width*2, y = (slot / _across)*_height;
+    [_atlas replaceRegion:MTLRegionMake2D(x,y,_width*2,_height) mipmapLevel:0
+                withBytes:CGBitmapContextGetData(_bitmap) bytesPerRow:CGBitmapContextGetBytesPerRow(_bitmap)];
+    if (ascii) _ascii[font][ch] = slot;
+    else _glyphs[key] = @(slot);
+    return slot;
+}
+
+- (void)draw:(Terminal *)t offset:(int)offset selection:(NSRange)selection focused:(BOOL)focused {
+    if (!_width || !_height || !_atlas) return;
+    CGSize size = _layer.drawableSize;
+    int left = MAX(0, (size.width - _width*t->cols)/2);
+    int top = MAX(0, (size.height - _height*t->rows)/2);
+    Layout layout = {left,top,_width,_height,t->cols,t->rows,t->background,t->cursor};
+    int slot = _frame;
+    _frame = (_frame+1)%3;
+    NSUInteger bytes = t->rows*t->cols*sizeof(Cell);
+    if (_grids[slot].length != bytes || (_frames[slot] && _frames[slot].status < MTLCommandBufferStatusCompleted))
+        _grids[slot] = [_layer.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> grid = _grids[slot];
+    if (!grid) return;
+    Cell *cells = grid.contents;
+    VTermPos cursor;
+    vterm_state_get_cursorpos(t->state,&cursor);
+    // A cache miss on a full texture must not leave holes in this frame.
+retry:
+    for (int r=0; r<t->rows; r++) {
+        int row = r - offset;
+        for (int col=0; col<t->cols; col++) {
+            VTermScreenCell src = terminalCell(t,row,col);
+            Cell *c = &cells[r*t->cols+col];
+            if (src.chars[0] == UINT32_MAX && col) {
+                *c = *(c-1);
+                if (c->x != UINT16_MAX) c->x += _width;
+                continue;
+            }
+            c->x = UINT16_MAX;
+            c->y = 0;
+            c->ink = terminalRGB(t,src.attrs.reverse ? src.bg : src.fg);
+            c->paper = terminalRGB(t,src.attrs.reverse ? src.fg : src.bg);
+            c->style = (src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0);
+            if (NSLocationInRange((row+HistoryLimit)*t->cols+col,selection)) {
+                c->paper = t->selection;
+                c->ink = 0xFFFFFF;
+            }
+            if (focused && t->cursorVisible && row == cursor.row && col == cursor.col) {
+                if (t->cursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) c->style |= 4;
+                else if (t->cursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) c->style |= 8;
+                else { c->paper = t->cursor; c->ink = t->background; }
+            }
+            if (!src.attrs.conceal && src.chars[0] && src.chars[0] != ' ' && src.chars[0] != UINT32_MAX) {
+                unsigned slot = [self glyph:src];
+                if (!slot) {
+                    [self resetAtlasForCells:t->rows*t->cols];
+                    if (!_atlas) return;
+                    goto retry;
+                }
+                c->x = (slot % _across)*_width*2;
+                c->y = (slot / _across)*_height;
+                if (src.chars[0] >= 0x1F000 && src.chars[0] <= 0x1FAFF) c->style |= 16;
+            }
+        }
+    }
+    id<CAMetalDrawable> drawable = [_layer nextDrawable];
+    if (!drawable) return;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cmd = [_queue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:_pipeline];
+    [enc setFragmentBuffer:grid offset:0 atIndex:0];
+    [enc setFragmentBytes:&layout length:sizeof layout atIndex:1];
+    [enc setFragmentTexture:_atlas atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    [cmd presentDrawable:drawable];
+    _frames[slot] = cmd;
+    [cmd commit];
+}
+@end
