@@ -22,7 +22,7 @@ Both apps ran the same [benchmark](Throughput.c) in a fresh 104 × 29 shell on t
 
 The clock ran from the first write to a cursor-position reply after each burst. The timed totals exclude warm-ups and pauses. CPU totals include a 100 ms settling interval after each burst and exclude the shell, writer, GPU and WindowServer. The unloaded query test measures a round trip through the pseudo-terminal. The benchmark does not measure when pixels reach the display, shell command speed or startup.
 
-Memory includes all three warm-ups, for 28 MiB of traffic. Both processes reached new lifetime peaks during the run. JTerm held up to 4,096 history rows. Apple Terminal kept its existing settings. Fonts, retained scrollback and graphics buffers can affect the comparison. The first idle samples were 107.7 MiB and 58.8 MiB respectively, so the idle gap varied. The leak scans were separate snapshots after the run, with no attribution to specific code or measurement of growth. A lower peak does not establish leak freedom.
+Memory includes all three warm-ups, for 28 MiB of traffic. Both processes reached new lifetime peaks during the run. JTerm held up to 4,096 history rows. Apple Terminal kept its existing settings. Fonts, retained scrollback and graphics buffers can affect the comparison. At 0.5 s, JTerm used 107.7 MiB and Apple Terminal used 58.8 MiB. Both were sampled again one second later for the table, so the idle comparison is sensitive to timing. The leak scans were separate snapshots after the run, with no attribution to specific code or measurement of growth. A lower peak does not establish leak freedom.
 
 ## Earlier JTerm versions
 
@@ -44,7 +44,7 @@ The measured median rose by a factor of 2.42. A separate set of 101 unloaded cur
 | AppleScript command and returned tab, real PTY, working directory, profile round trip, split and tab restoration | Passed in the isolated app test. |
 | Quit and relaunch with two tabs, custom name and a split | Both tabs, active selection, name and split were restored in the preview. |
 | 30 window lifecycles after warm-up, including 10 splits | All 30 weak session references cleared. The differential scan found zero new leaks. |
-| Full test process with allocation stack logging | 288 allocations totaling 18,816 bytes flagged. Three NSXPCConnection cycles originated in App Intents and LinkServices. The full-process leak check remains red. |
+| Full test process with allocation stack logging | The clean JTerm build flagged 285 allocations totaling 18,576 bytes. Three NSXPCConnection cycles originated in App Intents and LinkServices. The full-process leak check failed. |
 | Installed process after benchmark, Find and clear | 302 allocations totaling 14,624 bytes flagged. The scan identified XPC cycles and arrays. Allocation stacks were unavailable in this run. Memory footprint at the scan was 56 MiB. |
 
 The logged test process and installed app used different instrumentation. Do not subtract their totals as a measure of growth. No allocation exclusions were used. Zero process-wide leaks has not been established.
