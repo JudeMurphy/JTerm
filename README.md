@@ -10,9 +10,15 @@
   <a href="#reliability-and-limits">Verify</a>
 </p>
 
-**JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [split the view](#working-in-jterm). Watch a build run in one pane while you search earlier output in the other. Both panes share a single shell.
+**JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [watch a build and search its history](#read-two-parts-of-one-log) in two views of the same shell. Use **⌘T** for a separate shell.
 
-On an M4 MacBook Air, JTerm processed **24.5 MiB at 95.0 MiB/s** through the pseudo-terminal. That’s **1.08× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
+| M4 MacBook Air | JTerm median | Test details |
+| --- | ---: | --- |
+| [Process 24.5 MiB of output](#terminal-output-and-response) | **95.0 MiB/s** | 1.08× Ghostty · 3.51× Apple Terminal |
+| [Find `error` in multilingual output](#search-and-scrollback) | **0.587 ms** | First search, match on the last row |
+| [Navigate a mixed build log](#search-and-scrollback) | **0.294 ms** | Eight forward and eight backward searches |
+
+The terminals ran separately on the same Mac. The throughput test ends at the cursor reply. The search tests measure JTerm alone and exclude keystrokes and drawing.
 
 ## Build and run
 
@@ -83,7 +89,7 @@ Each session measured 101 idle cursor replies. The p95 value is the median of th
 
 ### Search and scrollback
 
-Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Single searches find a match on the last row. The navigation test visits eight failures in the mixed log, then steps backward eight times. The build logs list numbered packages and versions. In the second build log, each package name contains `ro` and all the letters in `error`. The mixed log combines plain, colored and multilingual text.
+Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches the retained history and the visible screen. Single searches find a match on the last row. The navigation test visits eight failures in the mixed log, then steps backward eight times. The build logs list numbered packages and versions. In the second build log, each package name contains `ro` and all the letters in `error`. The mixed log combines plain, colored and multilingual text.
 
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
@@ -112,6 +118,8 @@ Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Single 
 | 320 columns · green PASS · 64 bytes per row | 0.808 ms | 1.110 ms | 12.95 µs |
 | 640 columns · green PASS · 64 bytes per row | 1.270 ms | 0.749 ms | 16.73 µs |
 
+Find can skip saved rows without decoding them. If you then read the full history, JTerm decodes those rows on demand. [Finding `needle` and reading the mixed log](Verification.md#finding-words-in-build-and-test-logs) took **0.695 ms** together, using the median of the combined time in each run.
+
 The edited screen and Select All tests add one character before each repeat. Unchanged screen, selection and mixed history reads use ten batches of 32 calls. The repeated `needle` search uses the same batching, clearing the selection each time. Other repeats use ten runs. These timings measure in-process work and exclude drawing, AppleScript transport, clipboard transfers, file I/O and printing. A dash marks an unmeasured case.
 
 [Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/letters.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
@@ -136,7 +144,9 @@ Each pane can reuse an immutable copy of its last multi-row selection or visible
 
 Press **⌘D** to open a second view of the same shell. Scroll back in the upper pane while the lower pane follows new output. Both views share one process and have independent scroll positions. Press **⇧⌘D** to close the upper pane or **⌘T** for an independent shell.
 
-Use **⌘U** to mark the cursor row before starting a long command. Jump between marks with **⌘[** and **⌘]**. Press **⌘F** to open inline Find, **Return** to search or **Escape** to cancel. Search covers the screen and scrollback case-insensitively, one display row at a time. Select an error and press **⌘S** to save just that selection as UTF-8. With no selection, JTerm exports all available text.
+1. Before a long build, press **⌘U** to mark the current row. Jump between marks with **⌘[** and **⌘]**.
+2. Press **⌘F**, type `error` and press **Return**. Use **⌘G** for the next match or **⇧⌘G** for the previous one. Find ignores case and searches one display row at a time.
+3. Select the relevant output and press **⌘S** to save it as UTF-8. With no selection, JTerm exports all available text.
 
 ### Bring a project back tomorrow
 
