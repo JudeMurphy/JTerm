@@ -9,6 +9,10 @@ CHECK_BIN = $(CHECK)/Contents/MacOS/JTerm
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText
 all: $(BIN)
 
+# Keep the signing choice local and rebuild both bundles when it changes.
+.signing-identity:
+	@test -e $@ || echo - > $@
+
 .build/publish: Tools/Publish.c
 	mkdir -p .build
 	$(CC) -Wall -O2 $< -o $@
@@ -17,14 +21,17 @@ $(BIN): SOURCES = *.m
 $(CHECK_BIN): SOURCES = -DM4TERM_TEST Profiles.m Session.m Renderer.m Tests/AppTests.m
 $(CHECK_BIN): Tests/AppTests.m
 
-# macOS can deny writes into a partial .app. Publish only a complete, signed bundle.
-$(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.icns vendor/LICENSE Makefile .build/publish
+# Link before creating the bundle. macOS can deny ld writes even in a staged MacOS directory.
+$(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.icns vendor/LICENSE Makefile .build/publish .signing-identity
 	@set -eu; \
+	identity=$$(cat .signing-identity); \
+	test -n "$$identity" || { echo "Empty .signing-identity" >&2; exit 1; }; \
 	tmp=$$(mktemp -d .build/package.XXXXXX); \
 	trap 'rm -rf "$$tmp"' EXIT; \
+	$(CC) $(FLAGS) -fobjc-arc -Wall $(CORE) $(SOURCES) $(FRAMEWORKS) -o "$$tmp/linked"; \
 	dir="$$tmp/bundle/Contents"; \
 	mkdir -p "$$dir/MacOS" "$$dir/Resources"; \
-	$(CC) $(FLAGS) -fobjc-arc -Wall $(CORE) $(SOURCES) $(FRAMEWORKS) -o "$$dir/MacOS/JTerm"; \
+	mv "$$tmp/linked" "$$dir/MacOS/JTerm"; \
 	cp Info.plist "$$dir/"; \
 	plutil -lint -s "$$dir/Info.plist"; \
 	cp *.metal JTerm.sdef JTerm.icns vendor/LICENSE "$$dir/Resources/"; \
@@ -32,7 +39,7 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	    plutil -replace CFBundleIdentifier -string local.judemurphy.JTermChecks "$$dir/Info.plist"; \
 	    plutil -replace CFBundleName -string JTermChecks "$$dir/Info.plist"; \
 	fi; \
-	codesign --force --sign - "$$tmp/bundle"; \
+	codesign --force --sign "$$identity" "$$tmp/bundle"; \
 	mv "$$tmp/bundle" "$$tmp/JTerm.app"; \
 	codesign --verify --strict "$$tmp/JTerm.app"; \
 	.build/publish "$$tmp/JTerm.app" "$(@:/Contents/MacOS/JTerm=)"

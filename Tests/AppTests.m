@@ -25,6 +25,19 @@ static void runChecks(App *app) {
     tick(.2);
     assert([view.history containsString:@"M4-CHECK"]);
     assert(view.session.tty.length);
+    [view findText:nil];
+    NSSearchField *field = (NSSearchField *)view.subviews.lastObject;
+    assert([field isKindOfClass:NSSearchField.class] && field.currentEditor);
+    [field.currentEditor insertText:@"m4-check"];
+    [field.currentEditor doCommandBySelector:@selector(insertNewline:)];
+    assert(field.hidden && parent.firstResponder == view);
+    NSRange found = [[view valueForKey:@"selection"] rangeValue];
+    assert([[view textInRange:found] isEqual:@"M4-CHECK"]);
+    [view findText:nil];
+    assert(view.subviews.lastObject == field && [field.stringValue isEqual:@"m4-check"]);
+    [field.currentEditor doCommandBySelector:@selector(cancelOperation:)];
+    assert(field.hidden && parent.firstResponder == view);
+    fprintf(stderr,"Inline Find, reuse and keyboard focus passed\n");
     @autoreleasepool {
     NSString *script = [NSString stringWithFormat:
         @"tell application \"%@\"\n"
@@ -72,7 +85,7 @@ static void runChecks(App *app) {
     tick(.15);
     fprintf(stderr,"PTY, directory, UTF-8, profile, split, tab and restoration checks passed\n");
     if (getenv("M4TERM_LEAK_CHECK")) {
-        fprintf(stderr,"Starting baseline scan\n");
+        fprintf(stderr,"Starting baseline scan %d\n",NSProcessInfo.processInfo.processIdentifier);
         tick(7);
     }
     for (int i=0; i<30; i++) {

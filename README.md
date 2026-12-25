@@ -33,7 +33,9 @@ make
 open .build/JTerm.app
 ```
 
-The build is ad hoc signed for local use. Run `open .build` to reveal the app in Finder, then drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy.
+The default build uses an ad hoc signature. For the [tested signing setup](Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
+
+Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy.
 
 Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
 
@@ -77,7 +79,7 @@ Timing starts at the first write and ends at the terminal’s cursor-position re
 
 Press **⌘D** to open a second view of the same shell. Scroll back in the upper pane while the lower pane follows new output. Both views share one process and have independent scroll positions. Press **⇧⌘D** to close the upper pane or **⌘T** for an independent shell.
 
-Use **⌘U** to mark the cursor row before starting a long command. Jump between marks with **⌘[** and **⌘]**. Find searches the screen and scrollback case-insensitively, one display row at a time. Select an error and press **⌘S** to save just that selection as UTF-8. With no selection, JTerm exports all available text.
+Use **⌘U** to mark the cursor row before starting a long command. Jump between marks with **⌘[** and **⌘]**. Press **⌘F** to open inline Find, **Return** to search or **Escape** to cancel. Search covers the screen and scrollback case-insensitively, one display row at a time. Select an error and press **⌘S** to save just that selection as UTF-8. With no selection, JTerm exports all available text.
 
 ### Bring a project back tomorrow
 
@@ -172,10 +174,10 @@ For a parser-only comparison, use `make bench`. It runs the engine with bulk ASC
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the previous build on failure |
 | `make test` | ARM64 scanner boundaries, wrapping, colors, UTF-8, alternate screen, history and resizing |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
-| `make check-app` | Temporary AppKit windows, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
+| `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |
 
-**The full-process leak check is still failing.** The standalone engine scan found zero leaked bytes and the 30-window comparison found no new leaks. After the live benchmark, macOS `leaks` flagged 14,400 bytes in JTerm and 5,600 bytes in Apple Terminal. Those snapshots do not establish a growth rate. The [verification report](Verification.md) separates these results from the instrumented test app.
+**Zero bytes flagged in the signed build on this Mac.** Three rebuilds passed the engine, 30-window and full-process leak checks. The installed app also returned zero after the output benchmark, Find and Clear Scrollback. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [before and after scans](Verification.md#reliability-and-memory) for the scope of these results.
 
 JTerm 0.2 implements a subset of Apple Terminal’s features. The split has a fixed midpoint. Older scrollback retains its original column widths. Complex emoji, input methods, accessibility, keyboard mapping and scripting compatibility have known limits.
 

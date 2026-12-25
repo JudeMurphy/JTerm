@@ -65,7 +65,7 @@ Rio’s total ranged from 257.5 to 312.2 ms, compared with 273.6 to 280.4 ms for
 
 ## Original JTerm and Apple Terminal sessions
 
-The table below preserves the first comparison, including the two post-run leak scans. The expanded comparison above includes three additional JTerm sessions.
+The table below preserves the first comparison, including the two post-run leak scans taken before the signing and Find changes. See [Reliability and memory](#reliability-and-memory) for the retest. The expanded comparison above includes three additional JTerm sessions.
 
 Both apps ran the same [benchmark](Throughput.c) in a fresh 104 × 29 shell on the same Mac. Apple Terminal ran first. Each workload sent 64-byte lines including CRLF, with one warm-up followed by seven timed bursts. The ASCII, ANSI color and mixed UTF-8 bursts contained 2 MiB, 1 MiB and 0.5 MiB respectively. CPU time and physical footprint came from macOS `proc_pid_rusage` for the terminal process. CPU ticks were converted with `mach_timebase_info`.
 
@@ -107,10 +107,21 @@ The measured median rose by a factor of 2.42. A separate set of 101 unloaded cur
 | AppleScript command and returned tab, real PTY, working directory, profile round trip, split and tab restoration | Passed in the isolated app test. |
 | Quit and relaunch with two tabs, custom name and a split | Both tabs, active selection, name and split were restored in the preview. |
 | 30 window lifecycles after warm-up, including 10 splits | All 30 weak session references cleared. The differential scan found zero new leaks. |
-| Full test process with allocation stack logging | The clean JTerm build flagged 285 allocations totaling 18,576 bytes. Three NSXPCConnection cycles originated in App Intents and LinkServices. The full-process leak check failed. |
-| Installed process after benchmark, Find and clear | 302 allocations totaling 14,624 bytes flagged. The scan identified XPC cycles and arrays. Allocation stacks were unavailable in this run. Memory footprint at the scan was 56 MiB. |
+| Inline Find | A case-insensitive match selected the expected text. The same search field reopened with the saved query. Return and Escape restored terminal focus. |
 
-The logged test process and installed app used different instrumentation. Do not subtract their totals as a measure of growth. No allocation exclusions were used. Zero process-wide leaks has not been established.
+### Leak retest
+
+| macOS `leaks` snapshot | Before | After Apple Development signing and inline Find |
+| --- | ---: | ---: |
+| Full test process, allocation stack logging enabled | 286 allocations, 18,720 bytes | 0 allocations, 0 bytes on three rebuilds |
+| Installed app after the output benchmark, stack logging off | 288 allocations, 14,400 bytes | 0 allocations, 0 bytes |
+| Installed app after the benchmark, Find and Clear Scrollback, stack logging off | 302 allocations, 14,624 bytes | 0 allocations, 0 bytes |
+
+The full-process count varied slightly across ad hoc runs. An earlier scan reported 285 allocations and 18,576 bytes. All three root cycles traced to App Intents and LinkServices. A minimal AppKit app reproduced them. The macOS service log showed it rejected connections without a signing team and could also reject a freshly rebuilt bundle launched directly by executable path. The retest used an Apple Development identity and launched the bundle through LaunchServices. The service accepted the connection.
+
+With signing fixed, closing the old Find dialog under accessibility observation still left eight allocations totaling 288 bytes with stack logging enabled. The stacks led to AppKit removing accessibility observers. Find now reuses an inline search field. The installed app passed the benchmark, Find and Clear Scrollback scans with stack logging both on and off, with accessibility observation active during the UI checks. The retest used a 101 × 28 window and 28 MiB of traffic including warm-ups.
+
+Run `bash Tests/Leaks.sh` after [configuring signing](README.md#build-and-run). It checks the engine at exit, compares the test process against its warm baseline and scans the whole live process. No allocations are excluded. These snapshots cover the tested workflows and cannot guarantee leak freedom for every session.
 
 ## Compatibility limits
 

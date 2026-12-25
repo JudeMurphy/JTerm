@@ -10,7 +10,7 @@ cd "$work"
 cat > check-output <<'SH'
 for arg do
     case "$arg" in
-        *.app/Contents/MacOS/*) echo "Direct link inside an app: $arg" >&2; exit 1 ;;
+        */MacOS/*) echo "Direct link inside an app: $arg" >&2; exit 1 ;;
     esac
 done
 exec /usr/bin/clang "$@"
@@ -26,6 +26,13 @@ for app in .build/JTerm{,Checks}.app; do
 done
 
 cp -R .build/JTerm.app previous
+echo 0000000000000000000000000000000000000000 > .signing-identity
+if make -W .signing-identity all >signing.log 2>&1; then
+    echo "Build ignored an unavailable signing identity" >&2
+    exit 1
+fi
+diff -r previous .build/JTerm.app
+echo - > .signing-identity
 printf 'invalid\n' > Info.plist
 if make -W Info.plist all >failure.log 2>&1; then
     echo "Build accepted a broken Info.plist" >&2

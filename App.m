@@ -20,7 +20,7 @@ static VTermModifier modifiers(NSEvent *e) {
            (e.modifierFlags & NSEventModifierFlagOption ? VTERM_MOD_ALT : 0);
 }
 
-@interface TerminalView : NSView <NSTextInputClient, SessionDisplay, NSDraggingDestination>
+@interface TerminalView : NSView <NSTextInputClient, SessionDisplay, NSDraggingDestination, NSSearchFieldDelegate>
 @property(readonly) Session *session;
 @property(readonly) NSDictionary *profile;
 @property(readonly) NSString *history;
@@ -39,6 +39,7 @@ static VTermModifier modifiers(NSEvent *e) {
     NSRange _selection;
     NSInteger _anchor;
     NSString *_marked, *_query;
+    NSSearchField *_findField;
     NSMutableIndexSet *_marks;
     unsigned long long _scrolled;
     TerminalView *_top;
@@ -398,7 +399,7 @@ static VTermModifier modifiers(NSEvent *e) {
         _top = [[TerminalView alloc] initWithFrame:rect];
         _top->_mirror = YES;
         _top->_session = _session;
-        [self addSubview:_top];
+        [self addSubview:_top positioned:NSWindowBelow relativeTo:_findField];
         NSError *error = nil;
         if (![_top startAt:nil profile:_profile error:&error]) {
             [self toggleSplit:nil];
@@ -452,13 +453,40 @@ static VTermModifier modifiers(NSEvent *e) {
 }
 
 - (void)findText:(NSMenuItem *)sender {
-    if (![sender isKindOfClass:NSMenuItem.class]) sender = nil;
-    if (!sender.tag || !_query.length) {
-        NSString *value = askText(@"Find in terminal",_query,@"Find");
-        if (!value.length) return;
-        _query = value;
+    NSInteger direction = [sender isKindOfClass:NSMenuItem.class] ? sender.tag : 0;
+    if (direction && _query.length) {
+        [self findPrevious:direction<0];
+        return;
     }
-    BOOL previous = sender.tag<0;
+    // Reuse one inline field. Tearing down a modal alert leaks AppKit accessibility observers.
+    if (!_findField) {
+        _findField = [[NSSearchField alloc] initWithFrame:NSMakeRect(NSWidth(self.bounds)-296,12,280,28)];
+        _findField.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+        _findField.placeholderString = @"Find in terminal";
+        _findField.accessibilityLabel = @"Find in terminal";
+        _findField.delegate = self;
+        [self addSubview:_findField];
+    }
+    _findField.stringValue = _query ?: @"";
+    _findField.hidden = NO;
+    [_findField selectText:nil];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)note { _findField.hidden = YES; }
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (command != @selector(insertNewline:) && command != @selector(cancelOperation:)) return NO;
+    NSString *text = editor.string.copy;
+    [self.window makeFirstResponder:self];
+    _findField.hidden = YES;
+    if (command == @selector(insertNewline:) && text.length) {
+        _query = text;
+        [self findPrevious:NO];
+    }
+    return YES;
+}
+
+- (void)findPrevious:(BOOL)previous {
     int first = _t->alternate ? 0 : -_t->history, count = _t->rows-first;
     NSInteger start = _selection.length ? (NSInteger)(_selection.location/_t->cols)-HistoryLimit :
         (previous ? _t->rows-1 : first);
