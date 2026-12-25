@@ -84,6 +84,16 @@ static void runChecks(App *app) {
     for (NSWindow *w in restored.tabbedWindows.copy) [w close];
     tick(.15);
     fprintf(stderr,"PTY, directory, UTF-8, profile, split, tab and restoration checks passed\n");
+    @autoreleasepool {
+        [view.session send:@"printf 'bulk-%04d-abcdefg\\n' {1..8192}\r"];
+        for (int i=0; i<100 && ![[view accessibilityValue] containsString:@"bulk-8192-abcdefg"]; i++) tick(.03);
+        NSArray *rows = [view.history componentsSeparatedByString:@"\n"];
+        NSUInteger start = [rows indexOfObject:@"bulk-5000-abcdefg"];
+        assert(start!=NSNotFound && rows.count>=start+3193);
+        for (int i=0; i<=3192; i++)
+            assert(([rows[start+i] isEqual:[NSString stringWithFormat:@"bulk-%04d-abcdefg",5000+i]]));
+        fprintf(stderr,"Ordered PTY burst and scrollback passed\n");
+    }
     if (getenv("M4TERM_LEAK_CHECK")) {
         fprintf(stderr,"Starting baseline scan %d\n",NSProcessInfo.processInfo.processIdentifier);
         tick(7);
@@ -94,7 +104,7 @@ static void runChecks(App *app) {
             NSWindow *window = [app openWindow:nil state:nil];
             TerminalView *v = (TerminalView *)window.contentView;
             weakSession = v.session;
-            [v.session send:@"printf 'trial\\n'\r"];
+            [v.session send:i%5==0 ? @"while true; do print 'close during output'; done\r" : @"printf 'trial\\n'\r"];
             if (i%3==0) [v toggleSplit:nil];
             tick(.06);
             [window close];

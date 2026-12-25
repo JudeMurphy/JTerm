@@ -108,6 +108,8 @@ static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
 
 static void damagerect(VTermScreen *screen, VTermRect rect)
 {
+  if(!screen->callbacks || !screen->callbacks->damage)
+    return;
   VTermRect emit;
 
   switch(screen->damage_merge) {
@@ -220,7 +222,7 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
     return 0;
   size_t room = screen->cols - p.col;
   int n = ascii_run(bytes, len < room ? len : room);
-  if(n < 8 || (n < len && (bytes[n] & 0x80))) return 0;
+  if(!n || (n < len && (bytes[n] & 0x80))) return 0;
   ScreenCell *cell = getcell(screen, p.row, p.col);
   ScreenPen pen = screen->pen;
   pen.protected_cell = state->protected_cell;
@@ -320,19 +322,17 @@ static int erase_internal(VTermRect rect, int selective, void *user)
     if(rect.start_col < 0 || rect.start_col >= end) continue;
     ScreenCell *cell = getcell(screen,row,rect.start_col);
     if(!cell) continue;
+    ScreenPen blank = {
+      .fg = screen->pen.fg, .bg = screen->pen.bg,
+      .dwl = info->doublewidth, .dhl = info->doubleheight,
+    };
     for(int col = rect.start_col; col < end; col++, cell++) {
 
       if(selective && cell->pen.protected_cell)
         continue;
 
       cell->chars[0] = 0;
-      cell->pen = (ScreenPen){
-        /* Only copy .fg and .bg; leave things like rv in reset state */
-        .fg = screen->pen.fg,
-        .bg = screen->pen.bg,
-      };
-      cell->pen.dwl = info->doublewidth;
-      cell->pen.dhl = info->doubleheight;
+      cell->pen = blank;
     }
   }
 
@@ -364,8 +364,9 @@ static int scrollrect(VTermRect rect, int downward, int rightward, void *user)
 
     vterm_screen_flush_damage(screen);
 
-    vterm_scroll_rect(rect, downward, rightward,
-        moverect_user, erase_user, screen);
+    if(screen->callbacks && (screen->callbacks->moverect || screen->callbacks->damage))
+      vterm_scroll_rect(rect, downward, rightward,
+          moverect_user, erase_user, screen);
 
     return 1;
   }

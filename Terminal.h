@@ -5,6 +5,8 @@ enum { HistoryLimit = 4096, Background = 0x11151C, Foreground = 0xDFE6F1 };
 typedef struct {
     int cols;
     bool reverse;
+    unsigned short encoded;
+    size_t capacity;
     void *cells;
 } Line;
 
@@ -12,6 +14,8 @@ typedef struct {
     VTerm *vt;
     VTermState *state;
     VTermScreen *screen;
+    VTerm *decoder;
+    Line *decoded;
     int rows, cols, history, head, offset, mouse, cursorShape;
     bool cursorVisible, alternate, bell;
     int query;

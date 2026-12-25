@@ -8,6 +8,52 @@ extern size_t ascii_run(const char *, size_t);
 #define FEED(s) terminalFeed(&t, s, sizeof(s)-1)
 static Terminal t;
 
+static void sameScreen(Terminal *a, Terminal *b) {
+    VTermPos p,q;
+    vterm_state_get_cursorpos(a->state,&p);
+    vterm_state_get_cursorpos(b->state,&q);
+    assert(p.row==q.row && p.col==q.col && a->offset==b->offset);
+    assert(a->history==b->history && a->scrolled==b->scrolled && a->alternate==b->alternate);
+    for (int row=-a->history; row<a->rows; row++) for (int col=0; col<a->cols; col++) {
+        VTermScreenCell x=terminalCell(a,row,col), y=terminalCell(b,row,col);
+        for (int j=0; j<VTERM_MAX_CHARS_PER_CELL; j++) {
+            assert(x.chars[j]==y.chars[j]);
+            if (!x.chars[j] || x.chars[j]==UINT32_MAX) break;
+        }
+        assert(x.width==y.width && !memcmp(&x.attrs,&y.attrs,sizeof x.attrs));
+        assert(vterm_color_is_equal(&x.fg,&y.fg) && vterm_color_is_equal(&x.bg,&y.bg));
+    }
+}
+
+static void batchTests(void) {
+    static Terminal original;
+    terminalInit(&t,7,80);
+    terminalInit(&original,7,80);
+    t.limit=original.limit=153;
+    char buf[65536];
+    const char *modes[]={"", "\033[32m", "\033[0m\033[2;5r", "\033[r\033[?1049h", "\033[?1049l", ""};
+    for (int i=0; i<6; i++) {
+        size_t n=snprintf(buf,sizeof buf,"%s\033[7;1Hoverwritten\r",modes[i]);
+        for (int j=0; j<1200; j++)
+            n+=snprintf(buf+n,sizeof buf-n,"%d:%04d \033[1;32m✓\033[0m 日本 e\xcc\x81 😀\r\n",i,j);
+        assert(n < sizeof buf);
+        terminalFeed(&t,buf,n);
+        vterm_input_write(original.vt,buf,n);
+        vterm_screen_flush_damage(original.screen);
+        sameScreen(&t,&original);
+#ifndef M4TERM_REFERENCE
+        if (!i) assert(t.decoded);
+#endif
+        t.offset=original.offset=2;
+    }
+    terminalResize(&t,43,85);
+    terminalResize(&original,43,85);
+    sameScreen(&t,&original);
+    terminalFree(&original);
+    terminalFree(&t);
+    puts("Batched history matches normal parsing across scroll, modes and resize.");
+}
+
 static void tests(void) {
     char buf[100];
     for (int c=0; c<256; c++) {
@@ -58,6 +104,7 @@ static void tests(void) {
 
 int main(void) {
     tests();
+    batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];
     memset(block,'a',sizeof block);

@@ -288,7 +288,7 @@ static int on_text(const char bytes[], size_t len, void *user)
                              &state->encoding[state->gr_set];
 
 #ifndef M4TERM_REFERENCE
-  if(len >= 8 && !state->gsingle_set && !state->mode.insert && !state->at_phantom &&
+  if(!(bytes[0] & 0x80) && !state->gsingle_set && !state->mode.insert && !state->at_phantom &&
       vterm_utf8_ready(encoding)) {
     int count = vterm_put_ascii(state, bytes, len);
     if(count) {

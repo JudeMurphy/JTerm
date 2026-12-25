@@ -18,7 +18,7 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-**401,408 lines in 544 milliseconds.** That was JTerm’s median across four sessions on an M4 Mac. Apple Terminal took 906 ms in one session on the same machine. See the [five-terminal comparison](#performance) for Rio, Ghostty, kitty and the full workload.
+**401,408 lines in 187 milliseconds.** JTerm processed 24.5 MiB of mixed terminal output **2.73× faster** than the previous build on the same M4 Mac. That’s the median across four sessions per build. [See the measurements](#performance).
 
 JTerm is built for the moment a build log starts scrolling faster than you can read it. Split the view to inspect the first failure while the latest output keeps moving below. Mark a line, open another tab in the same directory, then save the whole workspace for tomorrow.
 
@@ -41,7 +41,7 @@ Each new session starts `/bin/zsh` as a login shell and reads your usual startup
 
 ## Performance
 
-JTerm took **39.9% less time than Apple Terminal** to process 24.5 MiB of output. **Rio took 49.6% less time than JTerm.** Ghostty recorded the shortest UTF-8 time. Rio and Ghostty finished just 4.1 ms apart on the combined workload, and their run times overlapped.
+The new build cut the median time for 21 bursts from **511.3 ms to 187.2 ms** and used **44% less app CPU time**. The parser alone ran **6.34× faster**. The full app also has to transfer bytes through the pseudo-terminal and answer cursor queries. The median idle query took 42.3 µs, up from 35.0 µs. [Paired results and test procedure](Verification.md#output-optimization)
 
 ### Output processing time
 
@@ -49,25 +49,27 @@ Lower is better. Each workload column shows the median time for one burst. The t
 
 | Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| JTerm optimized | 4 | 13.71 ms | 8.13 ms | 5.04 ms | **187.2 ms** |
 | Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | **274.2 ms** |
 | Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | **278.3 ms** |
 | kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | **459.7 ms** |
-| JTerm 0.2 | 4 | 32.20 ms | 29.52 ms | 23.42 ms | **544.3 ms** |
+| JTerm 0.2 original comparison | 4 | 32.20 ms | 29.52 ms | 23.42 ms | **544.3 ms** |
 | Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | **905.9 ms** |
 
 ### Response time, CPU and memory
 
-JTerm had the smallest median memory footprint both at idle and two seconds after output stopped. Rio had the lowest peak memory use and CPU time. The cursor query measures a round trip through the terminal while idle.
+The cursor query measures a round trip through the terminal while idle. CPU time covers the terminal process. Memory columns show physical footprint.
 
 | Terminal | Cursor query | App CPU time | Idle | Peak | After 2 s |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| JTerm optimized | 42.3 µs | 307.1 ms | 47.4 MiB | 120.9 MiB | 72.0 MiB |
 | Rio 0.5.32 | 44.6 µs | 317.8 ms | 95.8 MiB | 107.2 MiB | 107.2 MiB |
 | Ghostty 1.4.0 | 44.7 µs | 676.1 ms | 112.2 MiB | 161.5 MiB | 115.7 MiB |
 | kitty 0.51.1 | 237.5 µs | 658.0 ms | 129.7 MiB | 140.3 MiB | 140.3 MiB |
-| JTerm 0.2 | 50.8 µs | 586.4 ms | 47.4 MiB | 123.2 MiB | 75.0 MiB |
+| JTerm 0.2 original comparison | 50.8 µs | 586.4 ms | 47.4 MiB | 123.2 MiB | 75.0 MiB |
 | Apple Terminal 2.15 | 137.6 µs | 1,006.1 ms | 58.8 MiB | 168.7 MiB | 101.7 MiB |
 
-**How to read the results.** All five apps ran the [same workload](Throughput.c) at 104 × 29 on an Apple M4 with 24 GB of memory and macOS 26.6.2. Each figure is the median of the session results. Apple Terminal has one session, so its run-to-run variation is unknown. Fonts and scrollback limits differed across apps.
+**How to read the results.** All five apps ran the [same workload](Throughput.c) at 104 × 29 on an Apple M4 with 24 GB of memory and macOS 26.6.2. The optimized JTerm row comes from a later retest. The original comparison rows are unchanged. The 2.73× speedup uses the previous build rerun alongside the optimized build. Each figure is the median of the session results. Apple Terminal has one session, so its run-to-run variation is unknown. Fonts and scrollback limits differed across apps.
 
 Timing starts at the first write and ends at the terminal’s cursor-position reply. Warm-ups and pauses are excluded. This measures output processing. Startup, command execution and the time until pixels appear on screen are outside the test.
 
@@ -147,10 +149,10 @@ Follow a line of output from the shell to the screen.
 
 | Stage | Implementation |
 | --- | --- |
-| [Read from the shell](Session.m) | A nonblocking pseudo-terminal feeds the parser in chunks of up to 32 KiB. During sustained output the reader checks a 3 ms budget between reads, giving AppKit opportunities to handle input. |
+| [Read from the shell](Session.m) | A background reader gathers up to 64 KiB while the main thread parses earlier output. At most four chunks can wait for processing. Short replies go straight to the main queue. |
 | [Scan printable text](ascii.S) | A handwritten ARM64 NEON loop checks 16 bytes at once and stops at control bytes, DEL or non-ASCII input. The tail loop stays within the bytes actually read. |
 | [Update the screen](vendor/src/screen.c) | Eligible ASCII runs share a style and one damage rectangle. A full-screen upward scroll on the primary screen advances a row index, avoiding a copy of every visible row. |
-| [Keep history](Terminal.c) | A bounded ring stores complete rows. JTerm converts individual history cells when they are read, keeping that work out of the scrolling path. |
+| [Keep history](Terminal.c) | During bulk output, self-contained rows that scroll past the screen within a single batch can stay encoded until a search, resize or scroll needs them. Cursor motion, wrapping and complex control sequences use the regular parser. |
 | [Render the view](Renderer.m) | Core Text rasterizes glyphs on demand into a Metal texture. Windows share a pipeline and command queue. The renderer rotates through three grid buffer slots and checks GPU completion before reuse. |
 
 ## Reproduce the benchmarks
@@ -165,7 +167,7 @@ Run the following command in each app, one at a time. Keep the window in front a
 
 Each run prints median milliseconds per burst, median MiB/s and the total time for all 21 measured bursts. It saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. To reproduce the total, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0`. Omit the directory argument to save in the system temporary directory.
 
-For a parser-only comparison, use `make bench`. It runs the engine with bulk ASCII handling and circular scrolling disabled, then enabled. Both builds use the same history storage. This test excludes the pseudo-terminal and renderer.
+The [mixed parser benchmark](Verification.md#output-optimization) isolates the engine from the pseudo-terminal and renderer. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
 
 ## Reliability and limits
 

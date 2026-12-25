@@ -2,7 +2,42 @@
 
 Tested locally on December 24, 2026 on an Apple M4 with 24 GB of memory and macOS 26.6.2. The installed ARM64 app was checked with codesign and its scripting dictionary was read with sdef.
 
+## Output optimization
+
+**The live app processed the mixed workload 2.73× faster.** The 5× goal would require 102.3 ms on this test. The previous build was [09fac43](https://github.com/JudeMurphy/JTerm/commit/09fac43270e3acff3136c1536b6841c9476064f9). Both Apple Development builds ran the same unmodified [Throughput.c](Throughput.c) executable in fresh 104 × 29 sessions on the M4, with the same settings and temporary shell startup file. The order was old → new → new → old, repeated twice. Each session used the 21 timed bursts and three warm-ups described below.
+
+| Measurement | Previous | Optimized |
+| --- | ---: | ---: |
+| Four session totals in ms | 512.35, 510.21, 516.31, 504.39 | 187.17, 187.15, 191.93, 185.84 |
+| Median total, 24.5 MiB | 511.28 ms | 187.16 ms |
+| Median ASCII burst, 2 MiB | 27.13 ms | 13.71 ms |
+| Median ANSI color burst, 1 MiB | 24.99 ms | 8.13 ms |
+| Median UTF-8 burst, 512 KiB | 21.19 ms | 5.04 ms |
+| App CPU time | 547.0 ms | 307.1 ms |
+| Idle / peak / two seconds later | 47.3 / 123.0 / 74.8 MiB | 47.4 / 120.9 / 72.0 MiB |
+| Idle cursor reply, median / p95 | 35.0 / 66.7 µs | 42.3 / 56.2 µs |
+
+The reader now overlaps pseudo-terminal transfers with parsing. The median idle cursor round trip rose by 7.3 µs. The renderer still uses the existing Metal pipeline. A separate continuous test sent all 24.5 MiB with one cursor query at the end. Seven consecutive groups each contained 2 MiB of ASCII, 1 MiB of color and 512 KiB of UTF-8. After one warm-up per session, the median across eight trials per build fell from 196.53 to 65.06 ms (3.02×). This test has fewer synchronization points than the 21-burst test.
+
+### Parser only
+
+The [parser benchmark](Benchmarks/Parser.c) feeds the same three patterns directly into a 104 × 29 engine in 16 KiB blocks. Each pattern gets a 512 KiB warm-up and ten repetitions, averaged. Four runs per build gave median totals of **134.80 ms and 21.27 ms (6.34×)**. This isolates text processing from PTY transfers, the window, GPU work and cursor replies.
+
+Run the following from the checkout. Use the same benchmark source with the previous revision to compare versions.
+
+```sh
+mkdir -p .build
+/usr/bin/clang -arch arm64 -mcpu=apple-m4 -O3 -flto -fstack-protector-strong \
+  -I. -Ivendor/include -Ivendor/src Terminal.c vendor/src/*.c ascii.S \
+  Benchmarks/Parser.c -o .build/parser-bench
+.build/parser-bench
+```
+
+The optimization passed cell-by-cell comparisons against ordinary parsing across 7,200 generated rows, including ANSI styling, Unicode, alternate screens, scrolling regions and resizing. The app test checked the last 3,193 numbered lines of an 8,192-line PTY burst in order and closed six of 30 sessions during continuous output. The sanitizer runs and all 43 upstream test files passed with the same Perl runner warnings described below. The engine, 30-window comparison, full test app and installed app after the live benchmark each reported zero leaked bytes.
+
 ## Five-terminal comparison
+
+These measurements predate the output optimization. The other terminal apps were not rerun during the paired JTerm test.
 
 The [README](README.md#performance) reports medians across sessions. The first column of timings includes the original Apple Terminal and JTerm runs. Rio, kitty and Ghostty each ran once, then the four third-party apps ran three more times in varying order. Apple Terminal’s one session serves as a reference. Every result used a fresh 104 × 29 grid on the same M4 Mac.
 

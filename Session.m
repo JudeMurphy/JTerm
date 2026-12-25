@@ -72,8 +72,36 @@
     }
     _fd = master;
     __weak Session *weak = self;
-    _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,master,0,dispatch_get_main_queue());
-    dispatch_source_set_event_handler(_reader, ^{ [weak readReady]; });
+    // A source serializes its handlers. Keep parsing and all view access on the main thread.
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
+    dispatch_semaphore_t slots = dispatch_semaphore_create(4);
+    _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,master,0,queue);
+    dispatch_source_set_event_handler(_reader, ^{
+        char bytes[65536];
+        size_t used = 0;
+        BOOL eof = NO;
+        int retries = 0;
+        while (used < sizeof bytes) {
+            ssize_t n = read(master, bytes+used, sizeof bytes-used);
+            if (n > 0) { used += n; retries = 0; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EAGAIN) {
+                // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
+                if (used && used%1024 == 0 && ++retries <= 24) {
+                    for (int i=0; i<32; i++) __asm__ volatile("yield");
+                    continue;
+                }
+            } else eof = YES;
+            break;
+        }
+        if (!used && !eof) return;
+        dispatch_semaphore_wait(slots,DISPATCH_TIME_FOREVER);
+        NSData *chunk = [[NSData alloc] initWithBytes:bytes length:used];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weak consume:chunk eof:eof];
+            dispatch_semaphore_signal(slots);
+        });
+    });
     dispatch_source_set_cancel_handler(_reader, ^{ close(master); });
     dispatch_activate(_reader);
     return self;
@@ -86,21 +114,13 @@
     if (_fd >= 0) ioctl(_fd,TIOCSWINSZ,&size);
 }
 
-- (void)readReady {
-    char bytes[32768];
-    // Yield to AppKit between bursts, even if the producer never stops.
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3000000;
-    do {
-        ssize_t n = read(_fd,bytes,sizeof bytes);
-        if (n > 0) terminalFeed(&_term,bytes,n);
-        else if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
-        else {
-            [self close];
-            [_view.window close];
-            return;
-        }
-    } while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline);
-    [_view sessionUpdated];
+- (void)consume:(NSData *)chunk eof:(BOOL)eof {
+    if (_fd < 0) return;
+    if (chunk.length) {
+        terminalFeed(&_term,chunk.bytes,chunk.length);
+        [_view sessionUpdated];
+    }
+    if (eof) { [self close]; [_view.window close]; }
 }
 
 - (void)writeReady {

@@ -13,6 +13,17 @@ int main(void) {
     for (int i=0; i<100; i++) {
         terminalInit(&t,24,80);
         t.limit=32;
+        char burst[8192];
+        size_t length=0;
+        while (length+64<sizeof burst)
+            length+=snprintf(burst+length,sizeof burst-length,"日本語 \033[33m%zu\033[0m e\xcc\x81\r\n",length);
+        terminalFeed(&t,burst,length);
+        terminalFeed(&t,burst,length-i);
+        assert(t.history==32);
+        for (int row=-32; row<0; row++) (void)terminalCell(&t,row,0);
+        terminalFeed(&t,burst+length-i,i);
+        burst[i*41]=(char)(0x80+i);
+        terminalFeed(&t,burst,length);
         for (int j=0; j<1000; j++) {
             const char *s = lines[(j*7+i*j/11)%8];
             for (size_t n=0; n<strlen(s); n++) terminalFeed(&t,s+n,1);
