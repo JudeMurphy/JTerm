@@ -86,7 +86,10 @@ fn engine(build: &Path, modes: &[(&str, &str)]) -> Result<Vec<String>> {
     for &(mode, _) in modes {
         let output = capture(Command::new(&scroll).arg(mode))?;
         let mut times = output.lines().map(ms);
-        if matches!(mode, "--color" | "--search" | "--build" | "--marker") {
+        if matches!(
+            mode,
+            "--color" | "--search" | "--build" | "--marker" | "--symbols" | "--changes"
+        ) {
             row.push(format!("{:?}", ms(output.trim())?));
             continue;
         }
@@ -280,6 +283,8 @@ fn main() -> Result<()> {
         modes.push(("--build", "build_find_ms"));
         modes.push(("--emoji", "emoji_first_ms,emoji_repeat_ms"));
         modes.push(("--marker", "marker_find_ms"));
+        modes.push(("--symbols", "symbols_find_ms"));
+        modes.push(("--changes", "changes_find_ms"));
         modes.push(("--navigate", "navigate_first_ms,navigate_repeat_ms"));
         modes.push(("--viewport", "viewport_first_ms,viewport_repeat_ms"));
         modes.push(("--live", "live_first_ms,live_edit_ms"));

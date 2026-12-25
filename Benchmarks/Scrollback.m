@@ -18,9 +18,11 @@
     BOOL section = !strcmp(mode,"--section");
     BOOL build = !strcmp(mode,"--build");
     BOOL marker = !strcmp(mode,"--marker");
+    BOOL changes = !strcmp(mode,"--changes");
+    BOOL symbols = changes || !strcmp(mode,"--symbols");
     BOOL navigate = !strcmp(mode,"--navigate");
     BOOL selection = wide || rgb || styled || emoji || decomposed || !strcmp(mode,"--selection");
-    BOOL find = build || marker || !strcmp(mode,"--search");
+    BOOL find = build || marker || symbols || !strcmp(mode,"--search");
     BOOL colored = selection || find || !strcmp(mode,"--color");
     static Terminal term;
     _t = &term;
@@ -29,6 +31,7 @@
     if (rgb || styled) prefix[1] = "\033[38;2;128;80;28mPASS\033[0m\033[48;5;18m test\033[0m";
     if (emoji) prefix[1] = "🟢 \033[32mPASS\033[0m 🧪 ";
     if (decomposed) prefix[1] = "\033[32mPASS\033[0m cafe\u0301/re\u0301sume\u0301.txt";
+    if (symbols) prefix[1] = "✅ \033[32mPASS\033[0m 日本語/test";
     int stride = styled ? 128 : 64;
     char block[128*256];
     uint64_t feed = 0;
@@ -52,10 +55,27 @@
         terminalFeed(_t,block,build ? used : stride*256);
         feed += clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
     }
-    if (find) {
-        NSString *last = build ? @"ERROR" : marker ? @"❌" : @"test FAILED";
+    if (changes) {
+        NSArray<NSString *> *queries = @[@"❌", @"⚠", @"🛑", @"🚨"];
+        NSString *last = [queries componentsJoinedByString:@" "];
         terminalFeed(_t,last.UTF8String,strlen(last.UTF8String));
-        _query = build ? @"error" : marker ? last : @"test failed";
+        uint64_t elapsed = 0;
+        for (NSString *needle in queries) {
+            [self followPrompt];
+            _query = needle;
+            uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            [self findPrevious:NO];
+            elapsed += clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+            assert([[self textInRange:_selection] isEqual:needle]);
+        }
+        printf("%.4f\n",elapsed*1e-6);
+        terminalFree(_t);
+        return;
+    }
+    if (find) {
+        NSString *last = build ? @"ERROR" : marker || symbols ? @"❌" : @"test FAILED";
+        terminalFeed(_t,last.UTF8String,strlen(last.UTF8String));
+        _query = build ? @"error" : marker || symbols ? last : @"test failed";
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         [self findPrevious:NO];
         uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;

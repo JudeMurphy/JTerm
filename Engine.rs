@@ -70,37 +70,43 @@ pub unsafe extern "C" fn ascii_run(data: *const u8, len: usize) -> usize {
     ascii(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
-/// These scripts, pictographs and dingbats have no canonical or caseless ASCII
-/// equivalent. Other non-ASCII queries (including K, ß and ligatures) keep the
-/// Foundation path even on pure ASCII rows.
+/// Return a mandatory leading scalar for stable pictographs and symbols.
+/// Kana, Han and Hangul can have canonical alternatives, so 128 means only
+/// that non-ASCII text is necessary. Zero leaves all folding to Foundation.
 ///
 /// # Safety
 /// data spans len readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn requires_unicode(data: *const u8, len: usize) -> bool {
+pub unsafe extern "C" fn unicode_probe(data: *const u8, len: usize) -> u32 {
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
     let Ok(query) = core::str::from_utf8(bytes) else {
-        return false;
+        return 0;
     };
-    matches!(
-        query.chars().next(),
+    match query.chars().next() {
         Some(
-            '\u{2600}'..='\u{2775}'
-            | '\u{3041}'..='\u{3096}'
+            c @ ('\u{2600}'..='\u{2775}' | '\u{1f300}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1faff}'),
+        ) => c as u32,
+        Some(
+            '\u{3041}'..='\u{3096}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{3400}'..='\u{9fff}'
-            | '\u{ac00}'..='\u{d7a3}'
-            | '\u{1f300}'..='\u{1f3fa}'
-            | '\u{1f400}'..='\u{1faff}',
-        )
-    )
+            | '\u{ac00}'..='\u{d7a3}',
+        ) => 128,
+        _ => 0,
+    }
 }
 
+/// A final UTF-8 continuation byte is necessary, never sufficient for a hit.
 /// # Safety
 /// data spans len readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ascii_row(data: *const u8, len: usize) -> bool {
-    unsafe { core::slice::from_raw_parts(data, len) }.is_ascii()
+pub unsafe extern "C" fn unicode_candidate(data: *const u8, len: usize, probe: u32) -> bool {
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    if probe == 128 {
+        !bytes.is_ascii()
+    } else {
+        bytes.contains(&(0x80 | (probe as u8 & 63)))
+    }
 }
 
 /// Necessary ASCII characters for a match, ignoring case and cell padding.

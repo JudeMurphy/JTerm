@@ -15,6 +15,9 @@ static void tick(double seconds) {
 
 static void checkUnicodeFilter(void) {
     NSMutableString *ascii = [NSMutableString stringWithString:@"ffi ss fl"];
+    NSMutableCharacterSet *exact = [NSMutableCharacterSet new];
+    Terminal expanded;
+    terminalInit(&expanded,2,12);
     for (int c=32; c<127; c++) [ascii appendFormat:@"%c",c];
     // Check every scalar in the filter's range against Foundation on this OS.
     for (uint32_t c=0x2600; c<=0x1faff; c++) @autoreleasepool {
@@ -23,20 +26,63 @@ static void checkUnicodeFilter(void) {
         if (c>0xffff) CFStringGetSurrogatePairForLongCharacter(c,units);
         NSString *s = [NSString stringWithCharacters:units length:c>0xffff ? 2 : 1];
         const char *bytes = s.UTF8String;
-        if (!bytes || !requires_unicode(bytes,strlen(bytes))) continue;
+        if (!bytes) continue;
+        uint32_t probe = unicode_probe(bytes,strlen(bytes));
+        if (!probe) continue;
+        assert(unicode_candidate(bytes,strlen(bytes),probe));
+        if (probe>128) {
+            assert(probe==c && !vterm_unicode_is_combining(c));
+            assert([s.decomposedStringWithCanonicalMapping isEqual:s]);
+            [exact addCharactersInRange:NSMakeRange(c,1)];
+            // A preceding joiner stays on its base. The probed scalar starts
+            // a new cell even if followed by a variation selector.
+            char joined[24];
+            int length = snprintf(joined,sizeof joined,"A\u200d%s\ufe0f\r\n\r\n",bytes);
+            terminalFeed(&expanded,joined,length);
+            Line *line = terminalHistoryLine(&expanded,-1);
+            assert(line && !line->encoded && cellCandidate(line,128,128,probe));
+            const uint32_t *glyph = vterm_row_chars(line->cells,1);
+            assert(glyph && glyph[0]==c && glyph[1]==0xfe0f);
+        }
         NSString *folded = [s stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+        if (probe>128) assert([folded isEqual:s]);
         assert(![folded.decomposedStringWithCanonicalMapping canBeConvertedToEncoding:NSASCIIStringEncoding]);
         assert([ascii rangeOfString:s options:NSCaseInsensitiveSearch].location==NSNotFound);
     }
+    terminalFree(&expanded);
+    // No other scalar may introduce an exact symbol by decomposition or folding.
+    // Separate adjacent scalars and batch them to keep this exhaustive check cheap.
+    for (uint32_t base=0; base<0x110000; base+=1024) @autoreleasepool {
+        unichar units[3*1024];
+        NSUInteger n = 0;
+        for (uint32_t c=base; c<base+1024; c++) {
+            if ((c>=0xd800 && c<=0xdfff) || [exact longCharacterIsMember:c]) continue;
+            units[n++] = ' ';
+            if (c<=0xffff) units[n++] = c;
+            else {
+                CFStringGetSurrogatePairForLongCharacter(c,units+n);
+                n += 2;
+            }
+        }
+        NSString *s = [NSString stringWithCharacters:units length:n];
+        NSString *folded = [s stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+        assert([s.decomposedStringWithCanonicalMapping rangeOfCharacterFromSet:exact].location==NSNotFound);
+        assert([folded.decomposedStringWithCanonicalMapping rangeOfCharacterFromSet:exact].location==NSNotFound);
+    }
+    for (NSString *needle in @[@"ガ", @"한", @"日"])
+        assert(unicode_probe(needle.UTF8String,strlen(needle.UTF8String))==128);
     for (NSString *needle in @[@"K", @"ſ", @"ß", @"ﬃ", @"é", @"e\u0301", @"A\ufe0f", @"\u3099"])
-        assert(!requires_unicode(needle.UTF8String,strlen(needle.UTF8String)));
-    assert(!requires_unicode("\xed\xa0\x80",3));
+        assert(!unicode_probe(needle.UTF8String,strlen(needle.UTF8String)));
+    assert(!unicode_probe("\xed\xa0\x80",3));
     for (int i=0; i<65; i++) {
         char sample[65];
         memset(sample,'a',65);
-        assert(ascii_row(sample,65));
+        assert(!unicode_candidate(sample,65,128));
         sample[i]=(char)0x80;
-        assert(!ascii_row(sample,65));
+        assert(unicode_candidate(sample,65,128));
+        assert(!unicode_candidate(sample,65,0x274c));
+        sample[i]=(char)0x8c;
+        assert(unicode_candidate(sample,65,0x274c));
     }
 }
 
@@ -187,6 +233,9 @@ static void runChecks(App *app) {
             else if (i==66) [log appendString:@"Zed\tYen\r\n"];
             else if (i==67) [log appendString:@"\033[8m❌\033[0m hidden\r\n"];
             else if (i==68) [log appendString:@"visible \033[31m❌\033[0m 日本語 🧪\r\n"];
+            else if (i==69) [log appendString:@"same low surrogate 🪨 ⚠️\r\n"];
+            else if (i==70) [log appendString:@"\033[31m🚨\033[0m ALARM\r\n"];
+            else if (i==71) [log appendString:@"reviewer 👩‍💻 done\r\n"];
             else [log appendFormat:@"log row %d\r\n",i];
         }
         NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -215,7 +264,7 @@ static void runChecks(App *app) {
         [view findPrevious:NO];
         match = [[view valueForKey:@"selection"] rangeValue];
         assert([[view textInRange:match] isEqual:@"Zed     Yen"]);
-        for (NSString *needle in @[@"❌", @"日本語", @"🧪"]) {
+        for (NSString *needle in @[@"❌", @"日本語", @"🧪", @"⚠️", @"🚨 ALARM", @"👩‍💻"]) {
             [view setValue:needle forKey:@"query"];
             for (int j=0; j<2; j++) {
                 [view followPrompt];

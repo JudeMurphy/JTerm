@@ -294,15 +294,22 @@ static VTermModifier modifiers(NSEvent *e) {
 }
 
 extern uint64_t search_mask(const void *, size_t);
-extern bool requires_unicode(const void *, size_t);
-extern bool ascii_row(const void *, size_t);
+extern uint32_t unicode_probe(const void *, size_t);
+extern bool unicode_candidate(const void *, size_t, uint32_t);
 extern bool search_candidate(const void *, size_t, uint8_t, uint8_t, uint64_t);
 extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
-static bool cellCandidate(Line *line, uint8_t lead, uint8_t second) {
+static bool cellCandidate(Line *line, uint8_t lead, uint8_t second, uint32_t unicode) {
     if (lead<=' ' || second<=' ') return true;
-    if (lead==128) {
+    if (unicode>128) {
+        for (int i=0; i<line->cols; i++) {
+            const uint32_t *chars = vterm_row_chars(line->cells,i);
+            if (chars && chars[0]==unicode) return true;
+        }
+        return false;
+    }
+    if (unicode==128) {
         for (int i=0; i<line->cols; i++) {
             const uint32_t *chars = vterm_row_chars(line->cells,i);
             if (chars && (chars[0]>=128 || (chars[0] && chars[1]))) return true;
@@ -692,12 +699,13 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     start = MAX(first,MIN(start,_t->rows-1));
     const char *bytes = _query.UTF8String;
     const char *query = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? bytes : NULL;
-    bool unicode = !query && bytes && requires_unicode(bytes,[_query lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    uint32_t unicode = !query && bytes ? unicode_probe(bytes,[_query lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) : 0;
+    unichar unit = unicode<=0xffff ? unicode : 0xdc00+(unicode & 1023);
     uint64_t required = query ? search_mask(query,_query.length) : 0;
     // A middle pair avoids common prefixes. A one-character query checks just its first byte.
     NSUInteger length = query ? _query.length : 0;
     NSUInteger key = length > 1 ? (length-1)/2 : 0;
-    // 128 cannot match any ASCII cell. Non-ASCII cells always reach Foundation.
+    // 128 cannot match any ASCII cell.
     uint8_t lead = length ? query[key] : 128, second = length>1 ? query[key+1] : 0;
     if (unicode) second = 128;
     for (int i=0; i<=count; i++) {
@@ -713,8 +721,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         Line *saved = !lo && hi == _t->cols ? terminalHistoryLine(_t,row) : NULL;
         if (saved && saved->missedSearch == _searchID) continue;
         if (saved && (required || unicode)) {
-            bool possible = !saved->encoded ? cellCandidate(saved,lead,second) :
-                unicode ? !ascii_row(saved->cells,saved->encoded) :
+            bool possible = !saved->encoded ? cellCandidate(saved,lead,second,unicode) :
+                unicode ? unicode_candidate(saved->cells,saved->encoded,unicode) :
                 search_candidate(saved->cells,saved->encoded,lead,second,required);
             if (!possible) {
                 saved->missedSearch = _searchID;
@@ -728,8 +736,12 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
             // Foundation handles Unicode case folding and confirms every candidate.
             if (query || unicode) {
                 NSUInteger j = 0;
-                while (j<n && chars[j]<128 && ((chars[j]|32)!=(lead|32) ||
-                       (second && j+1<n && (chars[j+1]|32)!=(second|32)))) j++;
+                if (unicode>128) {
+                    while (j<n && chars[j]!=unit) j++;
+                } else {
+                    while (j<n && chars[j]<128 && ((chars[j]|32)!=(lead|32) ||
+                           (second && j+1<n && (chars[j+1]|32)!=(second|32)))) j++;
+                }
                 if (j==n) {
                     if (saved) saved->missedSearch = _searchID;
                     continue;

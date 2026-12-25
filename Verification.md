@@ -4,11 +4,49 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-### Visible text, selections and decomposed filenames
+### Symbol searches in multilingual logs
 
-[Four alternating pairs](Benchmarks/viewport.csv) compare the current build (`universal`) with [5550621](https://github.com/JudeMurphy/JTerm/commit/5550621) (`previous`) using the same [scrollback benchmark](Benchmarks/Scrollback.m) in both checkouts. Each process receives 5,120 rows, retaining 4,096 saved rows and a 104 × 29 screen for the tests below. [Four fresh PTY sessions](Benchmarks/pty-current.csv) ran separately. The README compares them with [other terminals](Benchmarks/earlier-terminals.csv) tested on the same Mac in a separate round.
+[Four alternating pairs](Benchmarks/symbols.csv) compare the current build (`universal`) with [4c267f2](https://github.com/JudeMurphy/JTerm/commit/4c267f2) (`previous`). Both builds ran the same [benchmark source](Benchmarks/Scrollback.m), input and compiler settings. The [four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. The README compares them with [earlier sessions of other terminals](Benchmarks/earlier-terminals.csv) on this Mac.
 
-| In-process median | 5550621 | Current | Speedup |
+| In-process median | 4c267f2 | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| First Find for `❌` after multilingual tests | 8,700.25 µs | 90.45 µs | 96.19× |
+| Four different searches in that log, total | 35,461.25 µs | 278.60 µs | 127.28× |
+| First Find for `❌` after ASCII tests | 86.25 µs | 90.10 µs | 0.96× |
+| First Find for `error` in a build log | 85.45 µs | 90.80 µs | 0.94× |
+
+The two ASCII workloads were slower. The CSV also includes parsing, navigation and extraction. Ratios use the unrounded median of four processes per build. These are in-process searches. They exclude drawing, the PTY, keyboard input and the time to generate the log.
+
+`--symbols` feeds 5,120 numbered, 64-byte rows with a check mark, colored `PASS` label and Japanese path text into a 104 × 29 grid. The final line contains the only `❌`. `--changes` uses the same passing rows, then puts `❌`, `⚠`, `🛑` and `🚨` on the last line. Each search starts from the oldest retained row with a different query. The driver sums the four calls and checks the selected text after each timed interval.
+
+For selected symbols that retain their identity under case folding and canonical decomposition, a UTF-8 row must contain the symbol’s final byte. An unrelated character can share that byte. JTerm checks the resulting UTF-16 text and lets Foundation confirm the complete match. Gains depend on how often other characters pass these filters. Queries beginning with kana, Han or Hangul keep the broader non-ASCII check.
+
+### Current search checks
+
+The app test exercises all 2,417 exact probes in libvterm cells. It places a zero-width joiner before each symbol and a variation selector after it, then checks the saved glyph and the candidate filter. Each symbol stays unchanged under Foundation case folding and canonical decomposition. The test also checks every other Unicode scalar for a mapping into those symbols. The GUI checks include hidden markers, a joined emoji sequence, two scalars sharing a low surrogate and multiple queries in the same session.
+
+On this M4, `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed. Both Rust sources passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Packaging and code signatures passed for both architectures. Intel execution remains unverified.
+
+### Reproduce the current measurements
+
+```sh
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
+old=$(mktemp -d "$PWD/.build/old.XXXXXX")
+git archive 4c267f2 | tar -xf - -C "$old"
+cp Benchmarks/Scrollback.m "$old/Benchmarks/"
+make -C "$old" -j4 .build/parser .build/scrollback
+.build/compare "$old/.build" --engine > .build/symbols.csv
+for run in 1 2 3 4; do
+    printf '%s,' "$run"
+    .build/compare .build --pty
+done
+```
+
+### Earlier visible text, selection and filename measurements
+
+[Four alternating pairs](Benchmarks/viewport.csv) compare 4c267f2 (`universal`) with [5550621](https://github.com/JudeMurphy/JTerm/commit/5550621) (`previous`) using the same [scrollback benchmark](Benchmarks/Scrollback.m) in both checkouts. Each process receives 5,120 rows, retaining 4,096 saved rows and a 104 × 29 screen for the tests below. [Four PTY sessions](Benchmarks/pty-viewport.csv) ran separately on 4c267f2.
+
+| In-process median | 5550621 | 4c267f2 | Speedup |
 | --- | ---: | ---: | ---: |
 | First visible screen read | 8.521 µs | 8.125 µs | 1.05× |
 | Repeat with unchanged output | 2.680 µs | 0.023 µs | 116.5× |
@@ -24,13 +62,15 @@ Ratios use unrounded medians. The large repeat gains measure the cost of retriev
 
 `--decomposed` reads a colored passing-test log with three combining acute accents in each filename. The benchmark builds a reference string independently and checks the entire result. Each repeated read follows a new character of output. The Rust path handles single zero-width marks directly following ASCII in unpadded extracts. It defers split styles, additional marks and padded Find rows to libvterm.
 
-### Checks on this build
+### Checks on 4c267f2
 
 `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed on the M4. Both Rust files passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Both slices passed packaging and signature checks. Intel execution remains unverified.
 
 The app tests checked the visible text after scrolling, live edits, split-view changes, alternate screens and resets. They compared partial selections against separate extractions and checked eviction when retained strings reached the shared budget. For every mark libvterm classifies as combining, the test placed it between ASCII letters. Every accepted direct conversion matched libvterm’s UTF-16 output, and a short buffer retained its guard value.
 
-### Reproduce the current measurements
+### Reproduce the earlier visible text measurements
+
+Start from 4c267f2 for the earlier benchmark and its driver.
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
