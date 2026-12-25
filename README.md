@@ -18,7 +18,9 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-**401,408 lines in 187 milliseconds.** On an Apple M4, JTerm processed 24.5 MiB of mixed terminal output **2.73× faster** than the previous build while using **44% less CPU time**. [See the benchmarks](#performance).
+**401,408 lines in 187 milliseconds.** In a 24.5 MiB mixed-output test on an Apple M4, JTerm delivered **1.47× Rio’s throughput**, **1.49× Ghostty’s**, **2.46× kitty’s** and **4.84× Apple Terminal’s**.
+
+[Compare all five terminals](#output-processing-time) · [Previous build vs. current build](#what-changed-in-jterm)
 
 JTerm is built for the moment a build log starts scrolling faster than you can read it. Split the view to inspect the first failure while the latest output keeps moving below. Mark a line, open another tab in the same directory, then save the whole workspace for tomorrow.
 
@@ -59,17 +61,17 @@ Across four sessions per build, median app CPU time for the 21 bursts fell from 
 
 ### Output processing time
 
-JTerm’s 187.2 ms median was **32% shorter than Rio’s** and **79% shorter than Apple Terminal’s** on the same [21-burst workload](Throughput.c). The other apps ran in an earlier comparison on this Mac. Apple Terminal had one recorded session.
+**JTerm finished the [21-burst workload](Throughput.c) in 187.16 ms.** Rio was the closest at 274.20 ms, a difference of 87.04 ms. The other four apps ran in an [earlier comparison](Verification.md#all-session-totals-in-milliseconds) on this Mac. Apple Terminal had one recorded session.
 
-Each workload column shows the median time for one burst. The total covers all 21 timed bursts in a session, seven per workload. Lower is better.
+Each workload column shows the median time for one burst. The total covers all 21 timed bursts, seven per workload. For the same amount of output, dividing another terminal’s total by JTerm’s gives JTerm’s throughput advantage. The last column shows how much less time JTerm took.
 
-| Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| JTerm optimized | 4 | 13.71 ms | 8.13 ms | 5.04 ms | **187.2 ms** |
-| Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | **274.2 ms** |
-| Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | **278.3 ms** |
-| kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | **459.7 ms** |
-| Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | **905.9 ms** |
+| Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB | Time saved by JTerm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **JTerm** | 4 | 13.71 ms | 8.13 ms | 5.04 ms | **187.16 ms** | — |
+| Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | 274.20 ms | **32%** |
+| Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | 278.31 ms | **33%** |
+| kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | 459.67 ms | **59%** |
+| Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | 905.85 ms | **79%** |
 
 ### Response time, CPU and memory
 
