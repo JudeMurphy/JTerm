@@ -12,7 +12,7 @@
 
 **JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [split the view](#working-in-jterm). Watch a build run in one pane while you search earlier output in the other. Both panes share a single shell.
 
-On an M4 MacBook Air, JTerm processed **24.5 MiB at 103.0 MiB/s** through the pseudo-terminal. Finding `test failed` across 4,096 saved rows and the live screen took **0.323 ms**. [See the benchmarks](#performance).
+On an M4 MacBook Air, JTerm processed **24.5 MiB at 103.0 MiB/s** through the pseudo-terminal. That’s **1.17× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
 
 ## Build and run
 
@@ -60,11 +60,15 @@ JUTILS=/path/to/JUtils/dist/jutils
 
 **Apple M4 MacBook Air** · 10 cores · 24 GiB · macOS 26.6.2 · December 25, 2026
 
-Results are medians of four runs per workload using the ARM64 slice of the universal build.
+JTerm results are medians of four runs per workload using the ARM64 slice of the universal build.
 
 ### Terminal output and response
 
 JTerm processed **401,408 lines in 237.79 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
+
+![For 24.5 MiB of terminal output, JTerm delivered 1.15× the throughput of Rio, 1.17× Ghostty, 1.93× kitty and 3.81× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
+
+The chart compares [JTerm’s current runs](Benchmarks/pty-repeat.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
 
 | Workload | Result |
 | --- | ---: |
@@ -79,9 +83,7 @@ Each session measured 101 idle cursor replies. The p95 value is the median of th
 
 ### Search and scrollback
 
-![JTerm on Apple M4. Finding text took 0.323 ms, reading an RGB selection took 0.412 ms and parsing 5,120 styled rows took 0.542 ms.](docs/images/styles.svg)
-
-Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches for a single match on the last row. The mixed log combines plain, colored and multilingual text. The chart shows the first search, first read of 64-byte RGB rows and parsing of 128-byte RGB rows, all at 104 columns.
+Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches for a single match on the last row. The mixed log combines plain, colored and multilingual text.
 
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
@@ -207,6 +209,8 @@ Use four fresh sessions in total. [Throughput](Throughput.c) saves a uniquely na
 The [parser](Benchmarks/Parser.c) prints its total in milliseconds. The [scrollback test](Benchmarks/Scrollback.m) reports Find and history times in milliseconds. The RGB, styled and wide modes print parsing time, then the first read and ten repeat reads.
 
 For an automated PTY run, use `make all .build/throughput .build/compare` followed by `.build/compare .build --pty`. The [Rust driver](Benchmarks/compare.rs) opens a temporary copy of JTerm with isolated shell startup files. Its CSV row contains total burst time, median cursor reply, p95 cursor reply, CPU time (all in milliseconds) and peak footprint in bytes. Missing process statistics stay blank.
+
+To compare terminals, repeat the same probe at the same grid size in each app. Divide the other app’s elapsed time by JTerm’s for the same payload, using unrounded session medians where available.
 
 When refreshing results, replace the headline, chart and tables together. Show only the final measurements for the current JTerm build.
 
