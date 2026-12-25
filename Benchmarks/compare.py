@@ -1,0 +1,58 @@
+"""Compare two local JTerm builds on the same Mac. Pass the older build directory."""
+import csv
+import os
+from pathlib import Path
+import shutil
+from statistics import median
+import subprocess as sp
+import sys
+import tempfile
+
+
+def engine(build):
+    parser = sp.check_output([build / "parser"], text=True).splitlines()
+    output = sp.check_output([build / "scrollback"], text=True)
+    runs = list(csv.DictReader(output.splitlines()))
+    assert len(runs) == 11 and runs[0]["run"] == "0"
+    yield float(parser[-1].split()[-2])
+    for metric in ("find_ms", "history_ms"):
+        yield float(runs[0][metric])
+        yield round(median(float(row[metric]) for row in runs[1:]), 5)
+
+
+def terminal(build):
+    # Use a private bundle ID and login files so no saved sessions are restored.
+    with tempfile.TemporaryDirectory(dir=".build") as tmp:
+        home = Path(tmp).resolve()
+        app = home / "JTerm.app"
+        shutil.copytree(build / "JTerm.app", app)
+        sp.run(["plutil", "-replace", "CFBundleIdentifier", "-string",
+                "local.judemurphy.JTermTiming", app / "Contents/Info.plist"], check=True)
+        sp.run(["codesign", "-f", "-s", "-", app], check=True)
+        (home / ".zshrc").write_text('unset HISTFILE\nsleep 1\nexec "$PROBE" "$ZDOTDIR"\n')
+        env = dict(os.environ, ZDOTDIR=str(home), PROBE=str(Path(".build/throughput").resolve()))
+        sp.run([app / "Contents/MacOS/JTerm", "-SaveText", "NO", "-Restore", "YES",
+                "-LastLayout", '({frame = "{{400, 300}, {1025, 674}}"; tabs = ({});})'],
+               env=env, timeout=30, check=True, stdout=sys.stderr)
+        report, = home.glob("*.csv")
+        rows = list(csv.DictReader(report.read_text().splitlines()))
+        assert rows[-1]["stage"] == "end"
+        assert all((r["cols"], r["rows"]) == ("104", "29") for r in rows)
+        timed = [r for r in rows if int(r["bytes"]) and int(r["run"])]
+        assert len(timed) == 21 and sum(int(r["bytes"]) for r in timed) == int(24.5 * 1024**2)
+        yield round(sum(float(r["elapsed_ms"]) for r in timed), 4)
+        yield next(r["elapsed_ms"] for r in rows if r["stage"] == "median")
+        yield next(r["elapsed_ms"] for r in rows if r["stage"] == "p95")
+
+
+if __name__ == "__main__":
+    old = Path(sys.argv[1])
+    current = Path(".build")
+    out = csv.writer(sys.stdout, lineterminator="\n")
+    out.writerow(["pair", "build", "parser_ms", "first_find_ms", "repeat_find_ms",
+                  "first_history_ms", "repeat_history_ms", "pty_ms", "cursor_ms", "p95_ms"])
+    for i in range(4):
+        for path in ([current, old] if i % 2 else [old, current]):
+            out.writerow([i + 1, "previous" if path == old else "universal",
+                          *engine(path), *terminal(path)])
+            sys.stdout.flush()

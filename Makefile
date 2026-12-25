@@ -1,6 +1,9 @@
 CC = /usr/bin/clang
-FLAGS = -arch arm64 -mcpu=apple-m4 -O3 -flto -fstack-protector-strong -Ivendor/include -Ivendor/src
-CORE = Terminal.c vendor/src/*.c ascii.S
+export MACOSX_DEPLOYMENT_TARGET = 11.0
+ARCHS = -arch arm64 -arch x86_64
+FLAGS = $(ARCHS) -O3 -flto -Wl,-dead_strip -fstack-protector-strong -I. -Ivendor/include -Ivendor/src
+RUSTFLAGS = --edition 2024 --crate-type staticlib -O -C panic=abort -C lto=fat -C codegen-units=1
+CORE = Terminal.c vendor/src/*.c .build/engine.a
 HEADERS = *.h vendor/include/*.h vendor/src/*.h
 APP = .build/JTerm.app
 BIN = $(APP)/Contents/MacOS/JTerm
@@ -8,6 +11,13 @@ CHECK = .build/JTermChecks.app
 CHECK_BIN = $(CHECK)/Contents/MacOS/JTerm
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText
 all: $(BIN)
+
+.build/engine-%.a: Engine.rs Makefile rust-toolchain.toml
+	mkdir -p .build
+	rustc $(RUSTFLAGS) --target $*-apple-darwin $< -o $@
+
+.build/engine.a: .build/engine-aarch64.a .build/engine-x86_64.a
+	lipo -create $^ -output $@
 
 # Keep the signing choice local and rebuild both bundles when it changes.
 .signing-identity:
@@ -41,7 +51,8 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	fi; \
 	codesign --force --sign "$$identity" "$$tmp/bundle"; \
 	mv "$$tmp/bundle" "$$tmp/JTerm.app"; \
-	codesign --verify --strict "$$tmp/JTerm.app"; \
+	lipo "$$tmp/JTerm.app/Contents/MacOS/JTerm" -verify_arch arm64 x86_64; \
+	codesign --verify --strict --all-architectures "$$tmp/JTerm.app"; \
 	.build/publish "$$tmp/JTerm.app" "$(@:/Contents/MacOS/JTerm=)"
 
 .build/test: Tests.c $(CORE) $(HEADERS)
@@ -59,7 +70,7 @@ bench: .build/reference .build/test
 	.build/reference
 	.build/test
 
-.build/throughput: Throughput.c
+.build/throughput: Throughput.c Makefile
 	mkdir -p .build
 	$(CC) $(FLAGS) $< -o $@
 
@@ -67,10 +78,16 @@ bench: .build/reference .build/test
 	mkdir -p .build
 	$(CC) $(FLAGS) $(CORE) $< -o $@
 
-sanitize:
+sanitize: .build/engine.a
 	mkdir -p .build
 	$(CC) -Ivendor/include -Ivendor/src -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(CORE) Tests/Stress.c -o .build/checked
 	.build/checked
+
+.build/parser: Benchmarks/Parser.c $(CORE) $(HEADERS)
+	$(CC) $(FLAGS) $(CORE) $< -o $@
+
+.build/scrollback: Benchmarks/Scrollback.m $(CORE) $(HEADERS) *.m
+	$(CC) $(FLAGS) -fobjc-arc $(CORE) Session.m Profiles.m Renderer.m $< $(FRAMEWORKS) -o $@
 
 check-app: $(CHECK_BIN)
 	$<

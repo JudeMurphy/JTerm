@@ -8,6 +8,10 @@ typedef struct {
     unsigned short encoded;
     size_t capacity;
     void *cells;
+    // Derived only from this immutable history row. Width zero invalidates the copy.
+    uint64_t missedSearch;
+    uint16_t *text;
+    uint16_t textCols, textLen, textCapacity;
 } Line;
 
 typedef struct {

@@ -1,0 +1,210 @@
+//! Bounded terminal input scanner. AppKit and libvterm call these C entry points.
+#![no_std]
+
+unsafe extern "C" {
+    fn vterm_unicode_width(cp: u32) -> i32;
+    fn vterm_unicode_is_combining(cp: u32) -> i32;
+    fn abort() -> !;
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    // No unwinding across the C ABI.
+    unsafe { abort() }
+}
+
+#[inline]
+fn printable(b: u8) -> bool {
+    b.wrapping_sub(32) < 95
+}
+
+#[inline]
+fn ascii(bytes: &[u8]) -> usize {
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        // SAFETY: Each load is one complete, potentially unaligned block.
+        // Both instruction sets are baseline on the respective Mac targets.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use core::arch::aarch64::*;
+            let delta = vsubq_u8(vld1q_u8(block.as_ptr()), vdupq_n_u8(32));
+            let bad = vcgtq_u8(delta, vdupq_n_u8(94));
+            let mask = vshrn_n_u16::<4>(vreinterpretq_u16_u8(bad));
+            let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(mask));
+            if bits != 0 {
+                return 16 * i + bits.trailing_zeros() as usize / 4;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use core::arch::x86_64::*;
+            let input = _mm_loadu_si128(block.as_ptr().cast());
+            let valid = _mm_and_si128(
+                _mm_cmpgt_epi8(input, _mm_set1_epi8(31)),
+                _mm_cmpgt_epi8(_mm_set1_epi8(127), input),
+            );
+            let bad = _mm_movemask_epi8(valid) ^ 0xffff;
+            if bad != 0 {
+                return 16 * i + bad.trailing_zeros() as usize;
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        if let Some(n) = block.iter().position(|&b| !printable(b)) {
+            return 16 * i + n;
+        }
+    }
+    blocks.len() * 16
+        + tail
+            .iter()
+            .position(|&b| !printable(b))
+            .unwrap_or(tail.len())
+}
+
+/// # Safety
+/// The caller provides len readable bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ascii_run(data: *const u8, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    ascii(unsafe { core::slice::from_raw_parts(data, len) })
+}
+
+// Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
+fn simple_line(bytes: &[u8]) -> Option<usize> {
+    let (mut text, mut styled) = (false, false);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            32..=126 => {
+                text = true;
+                i += ascii(&bytes[i..]);
+            }
+            b'\r' if (text || i == 0) && !styled && bytes.get(i + 1) == Some(&b'\n') => {
+                return Some(i + 2);
+            }
+            27 if bytes.get(i + 1) == Some(&b'[') => {
+                i += 2;
+                let start = i;
+                let mut digits = 0;
+                while i - start < 32 && *bytes.get(i)? != b'm' {
+                    match bytes[i] {
+                        b';' => digits = 0,
+                        b'0'..=b'9' if digits < 3 => digits += 1,
+                        _ => return None,
+                    }
+                    i += 1;
+                }
+                if bytes.get(i) != Some(&b'm') {
+                    return None;
+                }
+                styled = i != start && &bytes[start..i] != b"0";
+                i += 1;
+            }
+            b @ 0xc2..=0xf4 => {
+                let n = if b < 0xe0 {
+                    2
+                } else if b < 0xf0 {
+                    3
+                } else {
+                    4
+                };
+                let scalar = core::str::from_utf8(bytes.get(i..i + n)?)
+                    .ok()?
+                    .chars()
+                    .next()?;
+                if scalar < '\u{a0}'
+                    || (!text && unsafe { vterm_unicode_is_combining(scalar as u32) } != 0)
+                {
+                    return None;
+                }
+                text = true;
+                i += n;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// # Safety
+/// data spans len bytes, offsets points to 1025 distinct writable entries,
+/// rows >= 2 and cols <= 65535. The two buffers must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scan_rows(
+    data: *const u8,
+    len: usize,
+    cols: usize,
+    rows: usize,
+    offsets: *mut [usize; 1025],
+) -> usize {
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let offsets = unsafe { &mut *offsets };
+    offsets[0] = 0;
+    let (mut at, mut count, mut last_text) = (0, 0, 0);
+    // UTF-8 display width cannot exceed the byte count. Leave wrapping to libvterm.
+    for end in &mut offsets[1..] {
+        let rest = &bytes[at..];
+        let Some(n) = simple_line(&rest[..rest.len().min(cols + 1)]) else {
+            break;
+        };
+        at += n;
+        *end = at;
+        count += 1;
+        if n > 2 {
+            last_text = count;
+        }
+    }
+    // Keep the last printable glyph in the parsed tail for REP after blank lines.
+    if last_text != 0 && count - last_text >= rows - 1 {
+        last_text
+    } else {
+        count
+    }
+}
+
+/// Copy unstyled history without replaying a row through the terminal decoder.
+/// Return zero for complex glyphs, styling, controls or a width mismatch.
+///
+/// # Safety
+/// data spans len readable bytes. out spans cols disjoint, writable UTF-16 units.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn plain_row(
+    data: *const u8,
+    len: usize,
+    out: *mut u16,
+    cols: usize,
+) -> usize {
+    use core::mem::MaybeUninit;
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Ok(line) = core::str::from_utf8(bytes) else {
+        return 0;
+    };
+    let text = unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u16>>(), cols) };
+    let mut n = 0;
+    let mut width = 0;
+    for c in line.chars() {
+        width += match c {
+            ' '..='~' => 1,
+            '\u{a0}'..='\u{fffd}' => {
+                let cp = c as u32;
+                if unsafe { vterm_unicode_is_combining(cp) } != 0 {
+                    return 0;
+                }
+                match unsafe { vterm_unicode_width(cp) } {
+                    w @ 1..=2 => w as usize,
+                    _ => return 0,
+                }
+            }
+            _ => return 0,
+        };
+        if width > cols {
+            return 0;
+        }
+        text[n].write(c as u16);
+        n += 1;
+    }
+    let end = n + (cols - width);
+    text[n..end].fill(MaybeUninit::new(b' ' as u16));
+    end
+}

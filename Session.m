@@ -88,7 +88,13 @@
             if (n < 0 && errno == EAGAIN) {
                 // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
                 if (used && used%1024 == 0 && ++retries <= 24) {
-                    for (int i=0; i<32; i++) __asm__ volatile("yield");
+                    for (int i=0; i<32; i++) {
+#if defined(__arm64__)
+                        __builtin_arm_yield();
+#elif defined(__x86_64__)
+                        __builtin_ia32_pause();
+#endif
+                    }
                     continue;
                 }
             } else eof = YES;

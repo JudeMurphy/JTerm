@@ -67,6 +67,18 @@ static void batchTests(void) {
     terminalResize(&t,43,85);
     terminalResize(&original,43,85);
     sameScreen(&t,&original);
+    // Only self-contained rows may bypass the parser. Include incomplete
+    // sequences, leading combining characters, long styles and split CRLF.
+    const char *cases[] = {"\xcc\x81", "\x1b[1mred", "\t", "\x1b[1234m",
+        "\x1b[38;2;21;31;45mOK\x1b[0m", "\x1b[2K", "a\177z", "é界😀"};
+    for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
+        size_t len=0;
+        for (int j=0; j<1026; j++) len+=sprintf(buf+len,"%s\r\n",j%55 ? "row" : cases[i]);
+        terminalFeed(&t,buf,len-1);
+        terminalFeed(&t,buf+len-1,1);
+        vterm_input_write(original.vt,buf,len);
+        sameScreen(&t,&original);
+    }
     terminalFree(&original);
     terminalFree(&t);
     puts("Batched history matches normal parsing across scroll, modes and resize.");

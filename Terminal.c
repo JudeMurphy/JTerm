@@ -39,6 +39,8 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
         line->capacity = size;
     }
     if (t->decoded == line) t->decoded = NULL;
+    line->textCols = 0;
+    line->missedSearch = 0;
     line->cols = cols;
     line->encoded = encoded ? size : 0;
     line->reverse = reverse;
@@ -114,6 +116,7 @@ static int clearHistory(void *ctx) {
     t->decoded = NULL;
     for (int i = 0; i < HistoryLimit; i++) {
         free(t->lines[i].cells);
+        free(t->lines[i].text);
         t->lines[i] = (Line){0};
     }
     t->offset = t->head = t->history = 0;
@@ -183,49 +186,7 @@ void terminalResize(Terminal *t, int rows, int cols) {
 }
 
 #ifndef M4TERM_REFERENCE
-// The byte bound is conservative: a valid printable UTF-8 scalar never takes
-// more columns than bytes. A styled line must explicitly restore the pen.
-static size_t simpleLine(const char *data, size_t length, size_t cols) {
-    const unsigned char *p = (const unsigned char *)data;
-    size_t end = length < cols+1 ? length : cols+1;
-    size_t i = 0;
-    bool styled = false, text = false;
-    while (i < end) {
-        if ((unsigned)(p[i]-32) < 95) {
-            text = true;
-            i += ascii_run(data+i,end-i);
-        }
-        if (i+1 >= end) break;
-        unsigned c = p[i++];
-        if (c == '\r') return (text || i==1) && !styled && p[i]=='\n' ? i+1 : 0;
-        if (c == 27 && p[i]=='[') {
-            size_t start = ++i;
-            int digits = 0;
-            while (i < end && i-start < 32 && p[i]!='m') {
-                if (p[i] == ';') digits = 0;
-                else if (p[i] < '0' || p[i] > '9' || ++digits > 3) return 0;
-                i++;
-            }
-            if (i >= end || p[i]!='m') return 0;
-            styled = i != start && !(i == start+1 && p[start]=='0');
-            i++;
-            continue;
-        }
-        if (c < 0xc2 || c > 0xf4) return 0;
-        int extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
-        if (i+extra > end || (c==0xc2 && p[i]<0xa0) ||
-            (c==0xe0 && p[i]<0xa0) || (c==0xed && p[i]>0x9f) ||
-            (c==0xf0 && p[i]<0x90) || (c==0xf4 && p[i]>0x8f)) return 0;
-        uint32_t cp = c & (0x3f >> extra);
-        while (extra--) {
-            if ((p[i] & 0xc0) != 0x80) return 0;
-            cp = (cp<<6) | (p[i++] & 0x3f);
-        }
-        if (!text && vterm_unicode_is_combining(cp)) return 0;
-        text = true;
-    }
-    return 0;
-}
+extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
 
 // At the bottom of a normal screen, the last rows-1 CRLF lines replace
 // everything visible. Parse those normally to push the old screen in order,
@@ -245,17 +206,7 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
     if (memcmp(&s->pen,&initial,sizeof initial)) return 0;
 
     size_t offsets[1025];
-    offsets[0] = 0;
-    int count = 0, lastText = 0;
-    while (count < 1024) {
-        size_t at = offsets[count];
-        size_t n = simpleLine(data+at,length-at,t->cols);
-        if (!n) break;
-        offsets[++count] = at+n;
-        if (n > 2) lastText = count;
-    }
-    // Keep a printable glyph in the parsed tail for subsequent REP commands.
-    if (lastText && count-lastText >= t->rows-1) count = lastText;
+    int count = (int)scan_rows(data,length,t->cols,t->rows,&offsets);
     if (!count) return 0;
     if (count <= t->rows) return vterm_input_write(t->vt,data,offsets[count]);
     // Process the first row too: the cursor may have returned over existing text.

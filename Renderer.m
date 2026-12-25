@@ -50,7 +50,12 @@ NSString *cellString(VTermScreenCell cell) {
     _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     _layer.opaque = YES;
     _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
-    // Shaders and command submission are shared by all tabs on the M4.
+    if (!_layer.device) {
+        if (error) *error = [NSError errorWithDomain:@"JTerm" code:1 userInfo:
+            @{NSLocalizedDescriptionKey:@"JTerm requires a Metal-capable graphics device."}];
+        return nil;
+    }
+    // Shaders and command submission are shared by all tabs.
     static id<MTLCommandQueue> queue;
     static id<MTLRenderPipelineState> pipeline;
     if (!queue) queue = [_layer.device newCommandQueue];
@@ -81,7 +86,9 @@ NSString *cellString(VTermScreenCell cell) {
     _capacity = _across * (side / _height);
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:side height:side mipmapped:NO];
-    desc.storageMode = MTLStorageModeShared;
+    // Discrete Mac GPUs need a CPU-writable managed texture for the glyph atlas.
+    desc.storageMode = [_layer.device supportsFamily:MTLGPUFamilyApple1] ?
+        MTLStorageModeShared : MTLStorageModeManaged;
     desc.usage = MTLTextureUsageShaderRead;
     _atlas = [_layer.device newTextureWithDescriptor:desc];
 }

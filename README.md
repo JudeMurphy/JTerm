@@ -5,8 +5,8 @@
 <h1 align="center">JTerm</h1>
 
 <p align="center">
-  <strong>A native macOS terminal tuned for the Apple M4</strong><br>
-  Handwritten ARM64 assembly · Metal rendering · AppKit windows
+  <strong>A native terminal for Apple Silicon and Intel Macs</strong><br>
+  Rust text processing · Metal rendering · AppKit windows
 </p>
 
 <p align="center">
@@ -19,28 +19,33 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-JTerm is a native macOS terminal with a Metal renderer, split views and searchable scrollback. On an Apple M4, **Find took 1.95 ms** to reach a single match at the end of a full 4,096-row history.
+JTerm combines native windows, split views and searchable scrollback in one universal Mac app. On an M4 MacBook Air, finding a match at the end of 4,096 saved rows took **1.42 ms** the first time and **0.036 ms** on repeat.
 
 ## Performance
 
-### Scrollback and log output
+### Search, extraction and output
 
-The latest build searches history row by row and skips ASCII rows that cannot match. It also keeps processing build logs in batches across blank lines.
+A repeat search can skip unchanged rows after a miss. The first search still checks the full history. A new Rust path reads plain text directly, and libvterm handles styled or complex rows. Find confirms matches with Foundation and uses the terminal’s column map to select them.
 
-| Workload | [Previous build](https://github.com/JudeMurphy/JTerm/commit/8dfb03712401af2dbe803b0b06f22991bf02b656) | Latest build | Speedup |
+| Workload | [Previous ARM64 build](https://github.com/JudeMurphy/JTerm/commit/43121dcae5e99fff63ec7cf2ed48c8bb0ce1f1c6) | Universal build on M4 | Speedup |
 | --- | ---: | ---: | ---: |
-| Find a match on the last row | 20.49 ms | 1.95 ms | **10.5×** |
-| Extract all scrollback and screen text | 26.84 ms | 1.57 ms | **17.1×** |
-| Process a 20.2 MiB colored log with blank lines | 214.63 ms | 56.65 ms | **3.79×** |
-| Process 24.5 MiB of mixed output | 273.05 ms | 270.80 ms | 1.01× |
+| First Find | 2.057 ms | 1.419 ms | 1.45× |
+| Repeat Find | 2.015 ms | 0.036 ms | **56.06×** |
+| First text extraction after Find | 1.708 ms | 0.684 ms | 2.50× |
+| Repeat text extraction | 1.624 ms | 0.184 ms | **8.85×** |
+| Parse 24.5 MiB in memory | 24.60 ms | 23.94 ms | 1.03× |
+| Send 24.5 MiB through the PTY | 238.78 ms | 250.57 ms | 0.95× |
+| Idle cursor reply | 52.8 µs | 45.2 µs | 1.17× |
 
-The standard mixed-output result was within normal variation. Parsing that workload in isolation took about 5% longer, rising from 21.73 to 22.81 ms. Median idle cursor reply rose from 55.9 to 69.1 µs.
+The mixed-output test took **4.9% longer** in this run. Individual totals ranged from 234–244 ms before and 229–273 ms after. There is no consistent 3× speedup across the app. The largest gains come from revisiting the same history.
 
-The [scrollback test](Benchmarks/Scrollback.m) times Find and text extraction in memory. The two output tests time writes through the pseudo-terminal until JTerm replies to a cursor query. They exclude the time until pixels appear. [See the test conditions and individual runs](Verification.md#scrollback-and-separated-logs).
+Results are medians from four pairs of fresh processes at 104 × 29 on a 10-core Apple M4 with 24 GiB and macOS 26.6.2. Each process ran ten repeated searches and extractions. PTY timing stops at the terminal’s cursor reply and excludes display latency. [Inspect every pair](Benchmarks/universal.csv) or [reproduce the comparison](Verification.md#reproduce-the-paired-run).
 
 ### Earlier five-terminal comparison
 
-In a separate benchmark round, JTerm processed **401,408 lines in 187 ms**. Its [24.5 MiB workload](Throughput.c) ran at **1.47× Rio’s throughput**, **1.49× Ghostty’s**, **2.46× kitty’s** and **4.84× Apple Terminal’s**. Both tables below report that earlier round.
+**Historical results.** The universal app took 250.57 ms in the new PTY run above. The [17 earlier sessions](Benchmarks/earlier-terminals.csv) below used the same grid and payload on this Mac. The competitor sessions were recorded separately. The new run cannot establish a 3× lead over competing terminals.
+
+The earlier ARM64 build of JTerm processed **401,408 lines in 187 ms**. Its [24.5 MiB workload](Throughput.c) ran at **1.47× Rio’s throughput**, **1.49× Ghostty’s**, **2.46× kitty’s** and **4.84× Apple Terminal’s**. Both tables below report that earlier round.
 
 | Terminal | Total time | Throughput | Time saved by JTerm |
 | --- | ---: | ---: | ---: |
@@ -70,24 +75,38 @@ All five apps used a 104 × 29 grid on the same M4 Mac with 24 GB of memory and 
 
 ## Why JTerm is fast
 
-JTerm reads the next chunk of shell output while it parses the current one. Handwritten ARM64 assembly scans 16 bytes at a time for printable text. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. [Metal draws the visible grid in one call](#inside-jterm).
+JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. Repeated Find skips unchanged history rows that missed the same query. A bounded cache keeps up to 1 KiB of UTF-16 per saved row. The live screen is always read again. [Metal draws the visible grid in one call](#inside-jterm).
 
 ## Build and run
 
-JTerm 0.2 targets **Apple M4 and macOS 26**. The [Makefile](Makefile) uses Apple Clang with `-mcpu=apple-m4`. Install Xcode or the Command Line Tools with the macOS 26 SDK. The terminal engine ships in the repository, so there are no packages to fetch after cloning.
+The [universal build](Makefile) targets **macOS 11 or later** on Metal-capable Intel and Apple Silicon Macs. Both slices are native and require no Rosetta. Runtime tests used an M4 on macOS 26.6.2. Intel GPUs, other Apple Silicon chips and earlier macOS versions remain untested.
+
+Install Xcode or the Command Line Tools and rustup. The repository pins Rust 1.100.0. The Rust engine links directly into the app. AppKit and Metal handle windows and drawing, and the bundled C libvterm handles terminal state and complex control sequences.
 
 ```sh
 git clone https://github.com/JudeMurphy/JTerm.git
 cd JTerm
-make
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+make -j4
+lipo -archs .build/JTerm.app/Contents/MacOS/JTerm
 open .build/JTerm.app
 ```
 
 The default build uses an ad hoc signature. For the [tested signing setup](Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
 
-Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy.
+Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy. To roll back, quit the app and restore your saved bundle.
 
 Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
+
+### Use JBash and JUtils for a single command
+
+With local builds of [JBash](https://github.com/JudeMurphy/JBash) and [JUtils](https://github.com/JudeMurphy/JUtils), try this from the JTerm checkout. Set the two paths to your builds. The command leaves the login shell and startup files unchanged.
+
+```sh
+JBASH=/path/to/JBash/target/universal/jbash
+JUTILS=/path/to/JUtils/dist/jutils
+"$JBASH" -c 'LC_ALL=C "$1" pipe grep -aF CFBundle "$2" :: wc -l' check "$JUTILS" Info.plist
+```
 
 ## Working in JTerm
 
@@ -164,7 +183,7 @@ Follow a line of output from the shell to the screen.
 | Stage | Implementation |
 | --- | --- |
 | [Read from the shell](Session.m) | A background reader gathers up to 64 KiB while the main thread parses earlier output. At most four chunks can wait for processing. Short replies go straight to the main queue. |
-| [Scan printable text](ascii.S) | A handwritten ARM64 NEON loop checks 16 bytes at once and stops at control bytes, DEL or non-ASCII input. The tail loop stays within the bytes actually read. |
+| [Scan printable text](Engine.rs) | Rust checks 16 bytes at once and stops at control bytes, DEL or non-ASCII input. Rust also identifies complete, independent rows for deferred decoding and converts plain history rows directly to UTF-16. |
 | [Update the screen](vendor/src/screen.c) | Eligible ASCII runs share a style and one damage rectangle. A full-screen upward scroll on the primary screen advances a row index, avoiding a copy of every visible row. |
 | [Keep history](Terminal.c) | During bulk output, self-contained rows that scroll past the screen within a single batch can stay encoded until a search, resize or scroll needs them. Cursor motion, wrapping and complex control sequences use the regular parser. |
 | [Render the view](Renderer.m) | Core Text rasterizes glyphs on demand into a Metal texture. Windows share a pipeline and command queue. The renderer rotates through three grid buffer slots and checks GPU completion before reuse. |
@@ -181,19 +200,19 @@ Run the following command in each app, one at a time. Keep the window in front a
 
 Each run prints median milliseconds per burst, median MiB/s and the total time for all 21 measured bursts. It saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. To reproduce the total, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0`. Omit the directory argument to save in the system temporary directory.
 
-To measure Find and text extraction, follow the [scrollback benchmark instructions](Verification.md#scrollback-and-separated-logs). Follow the [parser benchmark instructions](Verification.md#parser-only) to time the engine on the same mix of text. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
+Run `make .build/parser .build/scrollback`, then `.build/parser` and `.build/scrollback` for engine, Find and text timings. See [the paired comparison](Verification.md#reproduce-the-paired-run) for the M4 baseline. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
 
 ## Reliability and limits
 
 | Command | Coverage |
 | --- | --- |
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the existing bundle on packaging failure |
-| `make test` | ARM64 scanner boundaries, wrapping, colors, UTF-8, alternate screen, history and resizing |
+| `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history and resizing |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
 | `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |
 
-**Four leak checks reported zero leaked bytes** on the app signed with Apple Development. They covered the engine, 30 window lifecycles, the full test process and the installed app after the output benchmark. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [leak reports](Verification.md#leak-retest) for the scope of these results.
+The universal build reported **zero leaked bytes** at engine exit, across 30 window lifecycles and in the full test process with Apple Development signing. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [leak reports](Verification.md#leak-retest) for the scope of these results.
 
 The [engine tests](Tests.c) compare batched and ordinary parsing cell by cell, including blank lines, cursor controls and repeated characters. The [app test](Tests/AppTests.m) checks Find across styled text, wide characters and combining marks, verifies concealed text stays hidden, and checks the last 3,193 lines of an 8,192-line shell burst in order.
 

@@ -15,7 +15,9 @@ static void tick(double seconds) {
 static void runChecks(App *app) {
     [Prefs setBool:NO forKey:@"Restore"];
     [Prefs setBool:NO forKey:@"SaveText"];
-    [app applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+    // Drive the normal launch callback once. AppKit may deliver it asynchronously.
+    NSApp.delegate = app;
+    [NSApp finishLaunching];
     tick(.25);
     NSWindow *parent = NSApp.orderedWindows.firstObject;
     TerminalView *view = (TerminalView *)parent.contentView;
@@ -80,7 +82,9 @@ static void runChecks(App *app) {
     tick(.1);
     [app restoreLayout:layout];
     tick(.2);
-    NSWindow *restored = NSApp.orderedWindows.firstObject;
+    NSWindow *restored = nil;
+    for (NSWindow *w in NSApp.orderedWindows)
+        if (w != parent && w.shellTabs.count == 2) { restored = w; break; }
     assert(restored != parent && restored.shellTabs.count==2);
     assert([restored.shellTabs.firstObject.window.title isEqual:parent.title]);
     assert([restored.shellTabs.lastObject.window.title isEqual:@"Project"]);
@@ -124,6 +128,47 @@ static void runChecks(App *app) {
         match = [[view valueForKey:@"selection"] rangeValue];
         assert([[view textInRange:match] isEqual:@"😀e\u0301"]);
         [view followPrompt];
+        // Search again after a full turn of the history ring. Previously negative
+        // rows must be searchable as soon as their contents change.
+        [view setValue:@"needle" forKey:@"query"];
+        [view findPrevious:NO];
+        [view followPrompt];
+        [log setString:@""];
+        for (int j=0; j<HistoryLimit+200; j++) {
+            if (j==512) [log appendString:@"fresh NEEDLE\r\n"];
+            else if (j%7==0) [log appendString:@"café 日本語 Δοκιμή →\r\n"];
+            else if (j%11==0) [log appendString:@"e\u0301\033[8mhidden\033[0m😀\r\n"];
+            else [log appendString:@"new row\r\n"];
+        }
+        bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
+        terminalFeed(t,bytes.bytes,bytes.length);
+        [view sessionUpdated];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"NEEDLE"]);
+        assert([view.history containsString:@"fresh NEEDLE\n"]);
+        int cols = t->cols;
+        // Check the direct Rust path against libvterm's column map for every saved row.
+        unichar direct[VTERM_MAX_CHARS_PER_CELL*2*cols], replay[sizeof direct/sizeof *direct];
+        int map[sizeof direct/sizeof *direct];
+        int compared = 0;
+        for (int row=-t->history; row<0; row++) {
+            Line *line = terminalHistoryLine(t,row);
+            if (!line->encoded) continue;
+            size_t n = plain_row(line->cells,line->encoded,direct,cols);
+            if (!n) continue;
+            assert(cellText(t,row,0,cols,replay,map)==n);
+            assert(!memcmp(direct,replay,n*sizeof *direct));
+            compared++;
+        }
+        assert(compared>100);
+        terminalResize(t,t->rows,5);
+        assert(![view.history containsString:@"fresh NEEDLE"]);
+        terminalResize(t,t->rows,cols);
+        assert([view.history containsString:@"fresh NEEDLE\n"]);
+        terminalClear(t);
+        [view followPrompt];
+        assert(![view.history containsString:@"fresh NEEDLE"]);
         fprintf(stderr,"Concealment, Unicode columns, styled matches and Find wraparound passed\n");
     }
     if (getenv("M4TERM_LEAK_CHECK")) {
@@ -155,8 +200,6 @@ int main(void) {
         [NSApplication sharedApplication];
         App *app = [App new];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        [NSApp finishLaunching];
-        NSApp.delegate = app;
         runChecks(app);
     }
 }
