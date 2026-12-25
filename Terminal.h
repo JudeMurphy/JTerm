@@ -26,6 +26,7 @@ typedef struct {
     int limit;
     uint32_t foreground, background, cursor, selection;
     unsigned long long scrolled;
+    uint64_t historyRevision;
     Line lines[HistoryLimit];
 } Terminal;
 

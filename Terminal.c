@@ -45,6 +45,7 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
     line->encoded = encoded ? size : 0;
     line->reverse = reverse;
     memcpy(line->cells, cells, size);
+    t->historyRevision++;
     t->head = (t->head + 1) % t->limit;
     t->scrolled++;
     if (t->history < t->limit) t->history++;
@@ -98,6 +99,7 @@ static VTermScreenCell blank(Terminal *t) {
 static int pop(int cols, VTermScreenCell *cells, void *ctx) {
     Terminal *t = ctx;
     if (!t->history) return 0;
+    t->historyRevision++;
     t->history--;
     if (t->offset) t->offset--;
     t->head = (t->head + t->limit - 1) % t->limit;
@@ -119,6 +121,7 @@ static int clearHistory(void *ctx) {
         free(t->lines[i].text);
         t->lines[i] = (Line){0};
     }
+    t->historyRevision++;
     t->offset = t->head = t->history = 0;
     return 1;
 }
@@ -180,6 +183,7 @@ void terminalFree(Terminal *t) {
 }
 
 void terminalResize(Terminal *t, int rows, int cols) {
+    t->historyRevision++;
     t->rows = rows;
     t->cols = cols;
     vterm_set_size(t->vt, rows, cols);

@@ -40,7 +40,9 @@ static VTermModifier modifiers(NSEvent *e) {
     NSInteger _anchor;
     NSString *_marked, *_query, *_searched;
     int _searchCols;
-    uint64_t _searchID;
+    uint64_t _searchID, _historyRevision;
+    NSString *_historyText;
+    BOOL _historyMiss;
     NSSearchField *_findField;
     NSMutableIndexSet *_marks;
     unsigned long long _scrolled;
@@ -333,11 +335,13 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 
 - (NSString *)textInRange:(NSRange)range {
     NSMutableString *text = [NSMutableString string];
-    unichar line[VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1];
+    NSUInteger rowCapacity = VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1, used = 0;
+    unichar buffer[MAX(4096,rowCapacity)];
     for (NSUInteger i=range.location; i<NSMaxRange(range); ) {
         int row = (int)(i/_t->cols) - HistoryLimit;
         int lo = i%_t->cols;
         int hi = MIN((NSUInteger)_t->cols,lo+NSMaxRange(range)-i);
+        unichar *line = buffer+used;
         NSUInteger n = rowText(_t,row,lo,hi,line,NULL);
         while (n && line[n-1]==' ') n--;
         i += hi-lo;
@@ -345,7 +349,11 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
             BOOL continued = row+1 >= 0 && row+1<_t->rows && vterm_state_get_lineinfo(_t->state,row+1)->continuation;
             if (!continued) line[n++] = '\n';
         }
-        CFStringAppendCharacters((__bridge CFMutableStringRef)text,line,n);
+        used += n;
+        if (used+rowCapacity > sizeof buffer/sizeof *buffer || i == NSMaxRange(range)) {
+            CFStringAppendCharacters((__bridge CFMutableStringRef)text,buffer,used);
+            used = 0;
+        }
     }
     return text;
 }
@@ -393,7 +401,16 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     self.needsDisplay = YES;
 }
 
+// The ring can change without scrolling when rows are popped, resized or cleared.
+- (void)syncHistory {
+    if (_historyRevision == _t->historyRevision) return;
+    _historyRevision = _t->historyRevision;
+    _historyText = nil;
+    _historyMiss = NO;
+}
+
 - (void)sessionUpdated {
+    [self syncHistory];
     if (_t->bell) {
         _t->bell = false;
         if ([Prefs boolForKey:@"Audible"]) NSBeep();
@@ -498,8 +515,22 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 }
 
 - (NSString *)history {
+    [self syncHistory];
     int history = _t->alternate ? 0 : _t->history;
-    return [self textInRange:NSMakeRange((HistoryLimit-history)*_t->cols,(history+_t->rows)*_t->cols)];
+    int cols = _t->cols;
+    NSRange screen = NSMakeRange(HistoryLimit*cols,_t->rows*cols);
+    if (!history) return [self textInRange:screen];
+    if (history*cols > 1024*1024)
+        return [self textInRange:NSMakeRange((HistoryLimit-history)*cols,(history+_t->rows)*cols)];
+
+    // Only immutable saved rows are reusable. Re-read the join and live cells every time.
+    NSString *prefix = _historyText;
+    if (!prefix) {
+        prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols)];
+        if (prefix.length <= 1024*1024) _historyText = prefix;
+    }
+    NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
+    return [prefix stringByAppendingString:[join stringByAppendingString:[self textInRange:screen]]];
 }
 
 - (void)findText:(NSMenuItem *)sender {
@@ -539,19 +570,24 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 - (void)findPrevious:(BOOL)previous {
     // Both split views search the same ring on the main thread. Assign distinct
     // query IDs so a miss can only skip a complete, unchanged history row.
+    [self syncHistory];
     static uint64_t nextID;
     if (_searchCols != _t->cols || ![_searched isEqualToString:_query]) {
         _searched = [_query copy];
         _searchCols = _t->cols;
         _searchID = ++nextID;
+        _historyMiss = NO;
     }
-    int first = _t->alternate ? 0 : -_t->history, count = _t->rows-first;
+    BOOL skip = _historyMiss && (!_selection.length || _selection.location >= HistoryLimit*_t->cols);
+    int first = _t->alternate || skip ? 0 : -_t->history, count = _t->rows-first;
     NSInteger start = _selection.length ? (NSInteger)(_selection.location/_t->cols)-HistoryLimit :
         (previous ? _t->rows-1 : first);
     start = MAX(first,MIN(start,_t->rows-1));
     unichar firstChar = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? [_query characterAtIndex:0] : 128;
     for (int i=0; i<=count; i++) @autoreleasepool {
         int row = first + (start-first+count+(previous ? -i : i))%count;
+        // A forward pass starting at the oldest row reached the screen without a hit.
+        if (row==0 && first<0 && !previous && !_selection.length) _historyMiss = YES;
         NSInteger base = (HistoryLimit+row)*_t->cols;
         int lo=0, hi=_t->cols;
         if (i==0 && _selection.length) {

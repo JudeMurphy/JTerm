@@ -4,35 +4,25 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 24, 2026. No other hardware was exercised.
 
-[Eight session measurements](Benchmarks/universal.csv) compare the universal app with [43121dc](https://github.com/JudeMurphy/JTerm/commit/43121dcae5e99fff63ec7cf2ed48c8bb0ce1f1c6). The [driver](Benchmarks/compare.py) alternates the order of each pair. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
+[Eight session measurements](Benchmarks/history.csv) compare the current build with [4d7ae47](https://github.com/JudeMurphy/JTerm/commit/4d7ae471ecba1831895d874a9957a34e1acab707). The [earlier universal build comparison](Benchmarks/universal.csv) used 43121dc as its baseline. The [driver](Benchmarks/compare.py) alternates the order of each pair. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
 
 The in-memory tests launch fresh processes for each measurement. Parser timing is the sum of the three averages over ten repetitions after warming the parser. Find searches 4,096 saved rows followed by the screen for one case-insensitive hit on the last row. Text extraction immediately follows Find. The first extraction can benefit from rows visited by Find. Repeat columns are medians of the next ten calls per process. The README takes the median of the four process results for each build. Cursor columns are the median and p95 of 101 idle round trips within each session.
 
 ### Reproduce the paired run
 
-The baseline requires an M4-capable host. Build the current version alone on other machines with the first make command. Install both Rust targets as described in the [README](README.md#build-and-run).
+Install both Rust targets as described in the [README](README.md#build-and-run).
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput
 old=$(mktemp -d "$PWD/.build/old.XXXXXX")
-git archive 43121dc | tar -xf - -C "$old"
-(
-  cd "$old"
-  make all
-  clang -arch arm64 -mcpu=apple-m4 -O3 -flto -fstack-protector-strong \
-    -I. -Ivendor/include -Ivendor/src Terminal.c vendor/src/*.c ascii.S \
-    Benchmarks/Parser.c -o .build/parser
-  clang -arch arm64 -mcpu=apple-m4 -O3 -flto -fstack-protector-strong \
-    -I. -Ivendor/include -Ivendor/src -fobjc-arc Terminal.c vendor/src/*.c ascii.S \
-    Session.m Profiles.m Renderer.m Benchmarks/Scrollback.m -framework Cocoa \
-    -framework Metal -framework QuartzCore -framework CoreText -o .build/scrollback
-)
+git archive 4d7ae47 | tar -xf - -C "$old"
+make -C "$old" -j4 all .build/parser .build/scrollback
 python3 Benchmarks/compare.py "$old/.build" > .build/comparison.csv
 ```
 
 ### Checks
 
-The clean package test rebuilt and signed both architectures, then verified that packaging failures left the previous bundle intact. The engine and AppKit tests covered row replay, tabs, restoration, a full turn of the history ring, changing widths and 30 close cycles. The direct text test compared accepted rows with libvterm’s UTF-16 output. The sanitizer run instrumented the C engine and stress driver, with the optimized Rust library linked in. With Apple Development signing, the engine exit scan, 30-window lifecycle comparison and full GUI process scan each reported zero leaked bytes. The installed app was left untouched. A separate temporary JTerm session launched the universal JBash build on a real PTY. JUtils counted seven matching Info.plist lines, and a batch of sed, awk and sort commands returned the expected bytes.
+The clean package test rebuilt and signed both architectures, then verified that packaging failures left the previous bundle intact. The engine and AppKit tests covered row replay, tabs, restoration, a full turn of the history ring, changing widths and 30 close cycles. They also checked repeated extraction after live text edits, a match moving into saved history, alternate screen transitions and clearing the ring. Full output was checked against an uncached range read. The direct text test compared accepted rows with libvterm’s UTF-16 output. The sanitizer run instrumented the C engine and stress driver, with the optimized Rust library linked in. With Apple Development signing, the engine exit scan, 30-window lifecycle comparison and full GUI process scan each reported zero leaked bytes. The installed app was left untouched. A separate temporary JTerm session launched the universal JBash build on a real PTY. JUtils counted seven matching Info.plist lines, and a batch of sed, awk and sort commands returned the expected bytes.
 
 ---
 

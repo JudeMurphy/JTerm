@@ -148,6 +148,31 @@ static void runChecks(App *app) {
         assert([[view textInRange:match] isEqual:@"NEEDLE"]);
         assert([view.history containsString:@"fresh NEEDLE\n"]);
         int cols = t->cols;
+        [view followPrompt];
+        terminalFeed(t,"\rvisibleA",9);
+        assert([view.history containsString:@"visibleA"]);
+        terminalFeed(t,"\rvisibleB",9);
+        assert([view.history containsString:@"visibleB"] && ![view.history containsString:@"visibleA"]);
+        [view setValue:@"visibleB" forKey:@"query"];
+        for (int i=0; i<2; i++) {
+            [view followPrompt];
+            [view findPrevious:NO];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert([[view textInRange:match] isEqual:@"visibleB"]);
+        }
+        // Push the only match off the screen. A previously empty search must find it in history.
+        for (int j=0; j<t->rows+2; j++) terminalFeed(t,"\r\nplain",7);
+        [view sessionUpdated];
+        [view followPrompt];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"visibleB"] && match.location<HistoryLimit*cols);
+        NSRange all = NSMakeRange((HistoryLimit-t->history)*cols,(t->history+t->rows)*cols);
+        assert([view.history isEqual:[view textInRange:all]]);
+        terminalFeed(t,"\033[?1049hALT",11);
+        assert([view.history containsString:@"ALT"] && ![view.history containsString:@"visibleB"]);
+        terminalFeed(t,"\033[?1049l",8);
+        assert([view.history isEqual:[view textInRange:all]]);
         // Check the direct Rust path against libvterm's column map for every saved row.
         unichar direct[VTERM_MAX_CHARS_PER_CELL*2*cols], replay[sizeof direct/sizeof *direct];
         int map[sizeof direct/sizeof *direct];
