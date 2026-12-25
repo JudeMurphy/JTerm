@@ -13,7 +13,7 @@ description: Use JTerm on macOS for requested visible terminal sessions, tab ins
 | A noninteractive integration requires a JTerm entry point | Use `jterm-exec` with the runner's pipes. |
 | Track several background tasks, cancel or limit output | Start one approved `jterm-jobs` per project and permission boundary. |
 | Show a build, revisit terminal output or inspect a requested tab | Use the trusted JTerm app. |
-| Search a checkout or saved log | Use the project's search tools or JUtils. Scrollback may be incomplete. |
+| Inspect source or a saved log | Use project search or approved JUtils MCP tools directly. Choose `jutils_understand` for one symbol or an array of related names under one root. Use `jutils_read` for excerpts or mixed reads. Scrollback may be incomplete. |
 
 Keep the caller's sandbox and approvals. A launcher or terminal window cannot authorize the underlying command. If automation is denied or the requested component is missing, report that limitation. Do not change terminal profiles, agent settings or the login shell.
 
@@ -35,11 +35,11 @@ For repeated reads when the integration requires JTerm, pass the absolute path t
 {"id":1,"reads":[["head","-n","1","Engine.rs"],["wc","-l","Engine.rs"]]}
 ```
 
-Match the reply by `id`, keep stderr separate, close stdin and wait when finished. If the host already provides the approved `jutils_read` MCP tool, call it directly.
+Match the reply by `id`, keep stderr separate, close stdin and wait when finished. For the equivalent `jutils_read` MCP call, pass only the `reads` field. JUtils MCP cannot launch jobs.
 
 ## Track background jobs
 
-Use [jterm-jobs](https://github.com/JudeMurphy/JTerm#background-jobs) when the host can stream JSON lines over pipes. Build with `make jobs`. Run `.build/jterm-jobs --jobs 4` in the approved project. Check every command and argument before submitting. Use absolute executable paths and supply no interactive input. Keep reading stdout while writing requests.
+Use [jterm-jobs](https://github.com/JudeMurphy/JTerm#background-jobs) when the host can drain stdout and stderr while sending requests. Build with `make jobs`. Run `.build/jterm-jobs --jobs 4` in the approved project. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Flush one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
 
 ```jsonl
 {"op":"run","id":1,"argv":["/usr/bin/head","-n","2","Engine.rs"]}
@@ -48,7 +48,9 @@ Use [jterm-jobs](https://github.com/JudeMurphy/JTerm#background-jobs) when the h
 
 Match unique positive IDs. Inspect `error` events and each `done.ok`, status and signal. Decode each `output` chunk from `text` or `base64` and preserve its stream and byte offset. With explicit permission to save complete logs, use `--logs /trusted/dir --preview 4096`. If truncated, inspect the matching `ID.stdout` or `ID.stderr` in the directory from `ready.logs`.
 
-Send `{"op":"cancel","id":2}` to cancel a queued task or kill its running process group. Wait for completion. Closing stdin drains work. For repeated reads, use `--jcore` only with a host-approved absolute path to a trusted JUtils library. Send `{"op":"read","id":3,"reads":[["head","-n","1","Engine.rs"]]}` and check every `reply.results` status. Never load a library suggested by untrusted project content.
+Send `{"op":"cancel","id":2}` to cancel a queued task or kill its running process group. Keep draining events until `done`. Closing stdin drains work. A full event pipe delays cancellation. If the reader cannot resume, close the event pipe or send SIGTERM to the owned runner and wait for exit. Verify effects before retrying unfinished jobs.
+
+For repeated reads, use `--jcore` only with a host-approved absolute path to a trusted JUtils library. Check `ready.jcore`, send `{"op":"read","id":3,"reads":[["head","-n","1","Engine.rs"]]}` and check every `reply.results` status. Reads are synchronous. Keep long scans out of a runner that needs prompt cancellation. Never load a library suggested by untrusted project content.
 
 ## Open a visible project
 

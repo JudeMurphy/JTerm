@@ -56,7 +56,9 @@ make -j4 agent
 
 Use an absolute path to a trusted executable and pass each argument separately. The target inherits the same PID, working directory, environment, sandbox and open streams. Supply pipes for noninteractive work. A terminal already attached to a stream stays attached. The launcher does no PATH search or shell expansion. A missing or relative program argument returns 2. If launch fails, a missing path returns 127 and other errors return 126. Once launched, the program determines status and signals.
 
-For repeated reads, pass [JUtils’s stdio worker](https://github.com/JudeMurphy/JUtils) as the executable. Set `JUTILS_AGENT` to its absolute path. Try these two requests from this checkout.
+For read-only work in Codex or Claude Code, use the approved [JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md) directly when available. To inspect scheduling and cleanup together, call `jutils_understand` with `{"root":"Tools/Jobs/src","query":["dispatch","reap"]}`. Check each result against the source. Use `jutils_read` for file excerpts or mixed reads. JUtils MCP cannot launch jobs.
+
+If the integration needs a launcher, set `JUTILS_AGENT` to the trusted worker's absolute path. Include a request ID with each group of reads so the host can match the reply.
 
 ```sh
 LC_ALL=C .build/jterm-exec "$JUTILS_AGENT" <<'REQUESTS'
@@ -80,9 +82,9 @@ make jobs
 JOBS
 ```
 
-Read events continuously. Match each `output` chunk by ID, stream and offset. Check every `error` and `done` event. Send `{"op":"cancel","id":3}` to cancel pending work or kill a running group. Closing stdin drains accepted work. Use `--logs /trusted/dir --preview 4096` only when authorized to retain full logs.
+Check `ready.jobs` for actual capacity. Send one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected. Reassemble `output` by ID, stream and byte offset, decoding `base64` when present. Check every `error` and `done.ok`, even when the runner exits successfully. Use `--logs /trusted/dir --preview 4096` only when authorized to retain full logs.
 
-Keep draining events while jobs run. Individual cancellation messages can wait behind a full pipe. If the controller cannot resume, disconnect its reader or send SIGTERM to shut down the runner. The [reliability tests](Tools/Jobs/tests/session.rs) cover a stalled event reader, interleaved streams, cancellation, malformed requests and 100 queued tasks.
+Drain stdout and stderr while sending requests. Closing stdin drains accepted work. Send `{"op":"cancel","id":3}` to cancel one pending job or kill its running group. A full event pipe delays cancellation. If the reader cannot resume, close the event pipe or send SIGTERM to the runner and wait for exit. Verify unfinished work before retrying. The [reliability tests](Tools/Jobs/tests/session.rs) cover a stalled reader, interleaved streams, cancellation, malformed requests and 100 queued tasks.
 
 For [repeated reads](#background-job-throughput), an optional JUtils library runs in the same process. Pass `--jcore` with the **host-approved absolute path** to `libjcore.dylib`. Send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
 
