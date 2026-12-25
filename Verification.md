@@ -2,7 +2,70 @@
 
 Tested locally on December 24, 2026 on an Apple M4 with 24 GB of memory and macOS 26.6.2. The installed ARM64 app was checked with codesign and its scripting dictionary was read with sdef.
 
-## JTerm 0.2 and Apple Terminal 2.15
+## Five-terminal comparison
+
+The [README](README.md#performance) reports medians across sessions. The first column of timings includes the original Apple Terminal and JTerm runs. Rio, kitty and Ghostty each ran once, then the four third-party apps ran three more times in varying order. Apple Terminal’s one session serves as a reference. Every result used a fresh 104 × 29 grid on the same M4 Mac.
+
+### All session totals in milliseconds
+
+| Terminal | First | Second | Third | Fourth | Median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 257.53 | 282.21 | 312.22 | 266.19 | 274.20 |
+| Ghostty 1.4.0 | 276.89 | 279.73 | 273.64 | 280.42 | 278.31 |
+| kitty 0.51.1 | 431.18 | 459.44 | 465.57 | 459.89 | 459.67 |
+| JTerm 0.2 | 509.60 | 548.85 | 616.48 | 539.69 | 544.27 |
+| Apple Terminal 2.15 | 905.85 | — | — | — | 905.85 |
+
+Each total is the sum of 21 measured write-to-reply intervals for 401,408 lines. Each line contains 64 bytes including CRLF. Per session the test sends seven 2 MiB ASCII bursts, seven 1 MiB ANSI color bursts and seven 512 KiB mixed UTF-8 bursts. One additional warm-up per workload brings the actual traffic to 28 MiB. The timer excludes those warm-ups, the idle query test and pauses.
+
+### Median burst times and session totals
+
+| Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | **274.2 ms** |
+| Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | **278.3 ms** |
+| kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | **459.7 ms** |
+| JTerm 0.2 | 4 | 32.20 ms | 29.52 ms | 23.42 ms | **544.3 ms** |
+| Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | **905.9 ms** |
+
+For each workload, take the median of seven times within a session, then the median across sessions. Calculate the session totals separately from all 21 raw times. The median total will generally differ from seven times the sum of the three displayed medians. Calculations use unrounded measurements.
+
+### Throughput and cursor response
+
+| Terminal | ASCII MiB/s | ANSI color MiB/s | UTF-8 MiB/s | Cursor p95 in µs |
+| --- | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 111.23 | 97.91 | 41.10 | 85.0 |
+| Ghostty 1.4.0 | 98.46 | 77.70 | 72.00 | 89.0 |
+| kitty 0.51.1 | 65.43 | 43.34 | 41.41 | 3,540.5 |
+| JTerm 0.2 | 62.11 | 33.87 | 21.51 | 71.2 |
+| Apple Terminal 2.15 | 37.30 | 20.27 | 19.13 | 148.4 |
+
+Rates are medians of the per-session median rates. With an even number of sessions, averaging the two middle rates can yield a different result from converting the median time to a rate. Each session also measured 101 idle cursor queries. The last column shows the median of the session 95th percentiles.
+
+### CPU and physical memory
+
+| Terminal | Cursor query | App CPU time | Idle | Peak | After 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 44.6 µs | 317.8 ms | 95.8 MiB | 107.2 MiB | 107.2 MiB |
+| Ghostty 1.4.0 | 44.7 µs | 676.1 ms | 112.2 MiB | 161.5 MiB | 115.7 MiB |
+| kitty 0.51.1 | 237.5 µs | 658.0 ms | 129.7 MiB | 140.3 MiB | 140.3 MiB |
+| JTerm 0.2 | 50.8 µs | 586.4 ms | 47.4 MiB | 123.2 MiB | 75.0 MiB |
+| Apple Terminal 2.15 | 137.6 µs | 1,006.1 ms | 58.8 MiB | 168.7 MiB | 101.7 MiB |
+
+CPU time covers the terminal process, including 100 ms of settling time after each timed burst. It excludes the shell, benchmark writer, GPU and WindowServer. The memory columns show the process footprint after the idle interval, the lifetime high-water mark and the reading two seconds after the final burst. Every process reached a new peak during the benchmark. Fonts, history limits and graphics buffers affect these values. JTerm’s idle readings ranged from 44.9 to 63.7 MiB.
+
+### Test conditions
+
+- The first sessions used Apple Terminal, JTerm, Rio, kitty and Ghostty in that order. The next rounds ran kitty → JTerm → Ghostty → Rio, then Rio → Ghostty → JTerm → kitty, then Ghostty → Rio → kitty → JTerm.
+- Apple Terminal and the first JTerm run used interactive login shells. JTerm repeats used a separate preferences domain and a temporary shell startup file. The app’s executable code matched the installed build. The other terminals launched the benchmark through a shell script.
+- Rio used a [temporary configuration directory](https://rioterm.com/docs/config) with the existing font and color settings and a window size of 792 × 550. kitty and Ghostty used their defaults with explicit grid dimensions. The benchmark checked the actual pseudo-terminal size throughout each session.
+- The initial Apple Terminal and JTerm runs used the [original benchmark](https://github.com/JudeMurphy/JTerm/blob/cabb8690bfc8b972211acaeaa8dffc54dc0a1511/Throughput.c). The later runs added host-process recognition for Rio, kitty and Ghostty. The payload, timing boundaries, query count and sampling intervals stayed the same. The current utility also prints the times previously calculated from the CSV files.
+
+Rio’s total ranged from 257.5 to 312.2 ms, compared with 273.6 to 280.4 ms for Ghostty. The small difference between their medians is within the observed variation. The results describe this machine and workload.
+
+## Original JTerm and Apple Terminal sessions
+
+The table below preserves the first comparison, including the two post-run leak scans. The expanded comparison above includes three additional JTerm sessions.
 
 Both apps ran the same [benchmark](Throughput.c) in a fresh 104 × 29 shell on the same Mac. Apple Terminal ran first. Each workload sent 64-byte lines including CRLF, with one warm-up followed by seven timed bursts. The ASCII, ANSI color and mixed UTF-8 bursts contained 2 MiB, 1 MiB and 0.5 MiB respectively. CPU time and physical footprint came from macOS `proc_pid_rusage` for the terminal process. CPU ticks were converted with `mach_timebase_info`.
 
@@ -33,7 +96,7 @@ The live test ran in a visible 101 × 28 window, with 62 printable ASCII bytes p
 | 0.1 | 65.48, 69.89, 68.55, 69.36, 69.66 | 69.36 |
 | 0.2 | 168.41, 167.61, 167.72, 172.27, 163.33 | 167.72 |
 
-The measured median rose by a factor of 2.42. A separate set of 101 unloaded cursor query round trips in 0.2 had a median of 28.7 µs and a 95th percentile of 55.1 µs. These earlier measurements used a different session and grid. Only the matched run above is used to compare the two apps.
+The measured median rose by a factor of 2.42. A separate set of 101 unloaded cursor query round trips in 0.2 had a median of 28.7 µs and a 95th percentile of 55.1 µs. These earlier measurements used a different session and grid. The five-terminal comparison uses only the 104 × 29 sessions.
 
 ## Reliability and memory
 

@@ -18,7 +18,7 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-**401,408 lines in 510 milliseconds.** On the same M4 Mac, Apple Terminal took 906 milliseconds to process those lines. Across 21 timed bursts of plain text, ANSI color and UTF-8, JTerm used **45% less CPU time**.
+**401,408 lines in 544 milliseconds.** That was JTerm’s median across four sessions on an M4 Mac. Apple Terminal took 906 ms in one session on the same machine. See the [five-terminal comparison](#performance) for Rio, Ghostty, kitty and the full workload.
 
 JTerm is built for the moment a build log starts scrolling faster than you can read it. Split the view to inspect the first failure while the latest output keeps moving below. Mark a line, open another tab in the same directory, then save the whole workspace for tomorrow.
 
@@ -39,25 +39,37 @@ Each new session starts `/bin/zsh` as a login shell and reads your usual startup
 
 ## Performance
 
-On an **Apple M4 with 24 GB of memory running macOS 26.6.2**, JTerm delivered about twice Apple Terminal’s throughput for plain and colored output. Mixed UTF-8 showed a smaller gain.
+JTerm took **39.9% less time than Apple Terminal** to process 24.5 MiB of output. **Rio took 49.6% less time than JTerm.** Ghostty recorded the shortest UTF-8 time. Rio and Ghostty finished just 4.1 ms apart on the combined workload, and their run times overlapped.
 
-| Measurement | JTerm 0.2 | Apple Terminal 2.15 | JTerm difference |
-| --- | ---: | ---: | ---: |
-| Plain ASCII | **73.39 MiB/s** | 37.30 MiB/s | **1.97× throughput** |
-| ANSI color | **41.10 MiB/s** | 20.27 MiB/s | **2.03× throughput** |
-| Mixed UTF-8 | **23.40 MiB/s** | 19.13 MiB/s | **1.22× throughput** |
-| Time to process 24.5 MiB | 509.6 ms | 905.9 ms | 43.7% less |
-| App CPU time | 549.6 ms | 1,006.1 ms | 45.4% less |
-| Median cursor query round trip | 34.6 µs | 137.6 µs | 74.9% lower |
-| Peak memory footprint | 124.3 MiB | 168.7 MiB | 26.3% lower |
-| Memory 2 seconds after output | 78.0 MiB | 101.7 MiB | 23.3% lower |
-| Idle memory before output | 63.7 MiB | 58.8 MiB | 8.3% higher |
+### Output processing time
 
-**What the numbers mean.** Both apps ran the [same benchmark](Throughput.c) in fresh 104 × 29 sessions. Each workload had one warm-up and seven timed bursts of 64-byte lines. The table shows median throughput per workload. The headline adds up the 21 timed intervals, excluding warm-ups and pauses. Each interval ends when the terminal answers a cursor-position query after the output. The separate round-trip test used 101 unloaded queries.
+Lower is better. Each workload column shows the median time for one burst. The total covers all **21 timed bursts** in a session, seven per workload.
 
-These results describe output processing. Startup, command execution and keystroke-to-display latency are outside the scope of this test. CPU time covers the terminal process and includes a 100 ms settling period after each burst. Each app kept its own font and history settings, which can affect memory use. The idle reading varied with sampling time.
+| Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | **274.2 ms** |
+| Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | **278.3 ms** |
+| kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | **459.7 ms** |
+| JTerm 0.2 | 4 | 32.20 ms | 29.52 ms | 23.42 ms | **544.3 ms** |
+| Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | **905.9 ms** |
 
-[Full measurements and caveats](Verification.md) · [Run the comparison yourself](#reproduce-the-benchmarks)
+### Response time, CPU and memory
+
+JTerm had the smallest median memory footprint both at idle and two seconds after output stopped. Rio had the lowest peak memory use and CPU time. The cursor query measures a round trip through the terminal while idle.
+
+| Terminal | Cursor query | App CPU time | Idle | Peak | After 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rio 0.5.32 | 44.6 µs | 317.8 ms | 95.8 MiB | 107.2 MiB | 107.2 MiB |
+| Ghostty 1.4.0 | 44.7 µs | 676.1 ms | 112.2 MiB | 161.5 MiB | 115.7 MiB |
+| kitty 0.51.1 | 237.5 µs | 658.0 ms | 129.7 MiB | 140.3 MiB | 140.3 MiB |
+| JTerm 0.2 | 50.8 µs | 586.4 ms | 47.4 MiB | 123.2 MiB | 75.0 MiB |
+| Apple Terminal 2.15 | 137.6 µs | 1,006.1 ms | 58.8 MiB | 168.7 MiB | 101.7 MiB |
+
+**How to read the results.** All five apps ran the [same workload](Throughput.c) at 104 × 29 on an Apple M4 with 24 GB of memory and macOS 26.6.2. Each figure is the median of the session results. Apple Terminal has one session, so its run-to-run variation is unknown. Fonts and scrollback limits differed across apps.
+
+Timing starts at the first write and ends at the terminal’s cursor-position reply. Warm-ups and pauses are excluded. This measures output processing. Startup, command execution and the time until pixels appear on screen are outside the test.
+
+[Every session time, throughput and test conditions](Verification.md#five-terminal-comparison) · [Run the comparison yourself](#reproduce-the-benchmarks)
 
 ## Working in JTerm
 
@@ -149,7 +161,7 @@ Run the following command in each app, one at a time. Keep the window in front a
 .build/throughput .build
 ```
 
-Each run prints its medians and saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. Omit the directory argument to save in the system temporary directory.
+Each run prints median milliseconds per burst, median MiB/s and the total time for all 21 measured bursts. It saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. To reproduce the total, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0`. Omit the directory argument to save in the system temporary directory.
 
 For a parser-only comparison, use `make bench`. It runs the engine with bulk ASCII handling and circular scrolling disabled, then enabled. Both builds use the same history storage. This test excludes the pseudo-terminal and renderer.
 

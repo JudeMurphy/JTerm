@@ -52,7 +52,8 @@ static pid_t host(void) {
         int mib[]={CTL_KERN,KERN_PROC,KERN_PROC_PID,pid};
         if (sysctl(mib,4,&info,&len,NULL,0) || len!=sizeof info) break;
         const char *name=info.kp_proc.p_comm;
-        if (!strcmp(name,"JTerm") || !strcmp(name,"Terminal")) return pid;
+        if (!strcmp(name,"JTerm") || !strcmp(name,"Terminal") ||
+            !strcmp(name,"rio") || !strcmp(name,"kitty") || !strcmp(name,"ghostty")) return pid;
         pid=info.kp_eproc.e_ppid;
     }
     return -1;
@@ -79,7 +80,9 @@ static void sample(const char *stage, int run, size_t bytes, double ms) {
     if (fflush(report)) { perror("report"); exit(1); }
 }
 
-static double burst(const char *name, const char *prefix, int blocks) {
+typedef struct { double ms, rate; } Timing;
+
+static Timing burst(const char *name, const char *prefix, int blocks, uint64_t *totalNs) {
     uint64_t trials[8];
     char block[64*256];
     size_t n=strlen(prefix);
@@ -99,8 +102,9 @@ static double burst(const char *name, const char *prefix, int blocks) {
         usleep(100000);
         sample(name,r,blocks*sizeof block,trials[r]*1e-6);
     }
+    for (int r=1;r<=7;r++) *totalNs+=trials[r];
     qsort(trials+1,7,sizeof *trials,compareTime);
-    return blocks*sizeof block/MiB*1e9/trials[4];
+    return (Timing){trials[4]*1e-6, blocks*sizeof block/MiB*1e9/trials[4]};
 }
 
 int main(int argc, char **argv) {
@@ -142,14 +146,17 @@ int main(int argc, char **argv) {
     qsort(latency,101,sizeof *latency,compareTime);
     sample("median",0,0,latency[50]*1e-6);
     sample("p95",0,0,latency[95]*1e-6);
-    double ascii=burst("ascii","",128);
-    double color=burst("color","\033[1;32mPASS\033[0m \033[34mfile.c\033[0m ",64);
-    double utf8=burst("utf8","café 日本語 Δοκιμή → ",32);
+    uint64_t totalNs=0;
+    Timing ascii=burst("ascii","",128,&totalNs);
+    Timing color=burst("color","\033[1;32mPASS\033[0m \033[34mfile.c\033[0m ",64,&totalNs);
+    Timing utf8=burst("utf8","café 日本語 Δοκιμή → ",32,&totalNs);
     sleep(2);
     sample("end",0,0,2000);
     if (fclose(report)) { perror("report"); return 1; }
     restore();
     printf("\033[H\033[2J%s %dx%d, cursor median %.1f us, p95 %.1f us\n",app,size.ws_col,size.ws_row,latency[50]/1000.,latency[95]/1000.);
     printf("Results saved to %s\n",path);
-    printf("Median MiB/s (7 runs): ASCII %.2f, color %.2f, UTF-8 %.2f\n",ascii,color,utf8);
+    printf("Median MiB/s (7 runs): ASCII %.2f, color %.2f, UTF-8 %.2f\n",ascii.rate,color.rate,utf8.rate);
+    printf("Median ms per burst: ASCII %.2f, color %.2f, UTF-8 %.2f\n",ascii.ms,color.ms,utf8.ms);
+    printf("Total for 21 timed bursts (24.5 MiB): %.2f ms\n",totalNs*1e-6);
 }
