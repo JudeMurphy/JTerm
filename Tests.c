@@ -46,6 +46,24 @@ static void batchTests(void) {
 #endif
         t.offset=original.offset=2;
     }
+    // Resume after control lines, preserve empty rows and the last glyph for REP.
+    size_t n=0;
+    for (int i=0; i<600; i++) {
+        if (i%137==0) n+=sprintf(buf+n,"\033[2Kcontrol\r\n");
+        else if (i%5==0) n+=sprintf(buf+n,"\r\n");
+        else n+=sprintf(buf+n,"%d \033[8mhidden\033[0m 界 e\xcc\x81 Z\r\n",i);
+    }
+    for (int i=0; i<16; i++) n+=sprintf(buf+n,"\r\n");
+    n+=sprintf(buf+n,"\033[3b");
+    terminalFeed(&t,buf,n);
+    vterm_input_write(original.vt,buf,n);
+    sameScreen(&t,&original);
+    assert(terminalCell(&t,6,2).chars[0]=='Z');
+#ifndef M4TERM_REFERENCE
+    int encodedBlanks=0;
+    for (int i=0; i<t.limit; i++) if (t.lines[i].encoded==1) encodedBlanks++;
+    assert(encodedBlanks);
+#endif
     terminalResize(&t,43,85);
     terminalResize(&original,43,85);
     sameScreen(&t,&original);

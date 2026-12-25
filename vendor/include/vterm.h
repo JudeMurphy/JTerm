@@ -545,6 +545,8 @@ typedef struct {
   int (*sb_clear)(void* user);
 } VTermScreenCallbacks;
 
+const void *vterm_screen_row(const VTermScreen *screen, int row);
+const uint32_t *vterm_row_chars(const void *row, int col);
 void vterm_history_cell(const void *row, int col, int cols, bool reverse, VTermScreenCell *cell);
 VTermScreen *vterm_obtain_screen(VTerm *vt);
 

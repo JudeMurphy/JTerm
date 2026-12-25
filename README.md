@@ -19,13 +19,28 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-**401,408 lines in 187 milliseconds.** In a 24.5 MiB mixed-output test on an Apple M4, JTerm delivered **1.47× Rio’s throughput**, **1.49× Ghostty’s**, **2.46× kitty’s** and **4.84× Apple Terminal’s**.
+JTerm is a native macOS terminal with a Metal renderer, split views and searchable scrollback. On an Apple M4, **Find took 1.95 ms** to reach a single match at the end of a full 4,096-row history.
 
 ## Performance
 
-### Output processing time
+### Scrollback and log output
 
-**JTerm was the fastest of the five terminals for plain text, ANSI color and UTF-8.** It processed the full [24.5 MiB workload](Throughput.c) at **130.9 MiB/s**, finishing 87 ms ahead of Rio, the closest competitor.
+The latest build searches history row by row and skips ASCII rows that cannot match. It also keeps processing build logs in batches across blank lines.
+
+| Workload | [Previous build](https://github.com/JudeMurphy/JTerm/commit/8dfb03712401af2dbe803b0b06f22991bf02b656) | Latest build | Speedup |
+| --- | ---: | ---: | ---: |
+| Find a match on the last row | 20.49 ms | 1.95 ms | **10.5×** |
+| Extract all scrollback and screen text | 26.84 ms | 1.57 ms | **17.1×** |
+| Process a 20.2 MiB colored log with blank lines | 214.63 ms | 56.65 ms | **3.79×** |
+| Process 24.5 MiB of mixed output | 273.05 ms | 270.80 ms | 1.01× |
+
+The standard mixed-output result was within normal variation. Parsing that workload in isolation took about 5% longer, rising from 21.73 to 22.81 ms. Median idle cursor reply rose from 55.9 to 69.1 µs.
+
+The [scrollback test](Benchmarks/Scrollback.m) times Find and text extraction in memory. The two output tests time writes through the pseudo-terminal until JTerm replies to a cursor query. They exclude the time until pixels appear. [See the test conditions and individual runs](Verification.md#scrollback-and-separated-logs).
+
+### Earlier five-terminal comparison
+
+In a separate benchmark round, JTerm processed **401,408 lines in 187 ms**. Its [24.5 MiB workload](Throughput.c) ran at **1.47× Rio’s throughput**, **1.49× Ghostty’s**, **2.46× kitty’s** and **4.84× Apple Terminal’s**. Both tables below report that earlier round.
 
 | Terminal | Total time | Throughput | Time saved by JTerm |
 | --- | ---: | ---: | ---: |
@@ -35,7 +50,7 @@
 | kitty 0.51.1 | 459.67 ms | 53.3 MiB/s | 59% |
 | Apple Terminal 2.15 | 905.85 ms | 27.0 MiB/s | 79% |
 
-### Response time, CPU and memory
+#### Response time, CPU and memory
 
 JTerm had the fastest idle cursor reply and used the least CPU time. At **47.4 MiB**, it used less than half as much idle memory as Rio, Ghostty or kitty. Rio had the lowest peak memory use during the test.
 
@@ -166,7 +181,7 @@ Run the following command in each app, one at a time. Keep the window in front a
 
 Each run prints median milliseconds per burst, median MiB/s and the total time for all 21 measured bursts. It saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. To reproduce the total, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0`. Omit the directory argument to save in the system temporary directory.
 
-Follow the [parser benchmark instructions](Verification.md#parser-only) to time the engine on the same mix of text. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
+To measure Find and text extraction, follow the [scrollback benchmark instructions](Verification.md#scrollback-and-separated-logs). Follow the [parser benchmark instructions](Verification.md#parser-only) to time the engine on the same mix of text. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
 
 ## Reliability and limits
 
@@ -180,7 +195,7 @@ Follow the [parser benchmark instructions](Verification.md#parser-only) to time 
 
 **Four leak checks reported zero leaked bytes** on the app signed with Apple Development. They covered the engine, 30 window lifecycles, the full test process and the installed app after the output benchmark. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [leak reports](Verification.md#leak-retest) for the scope of these results.
 
-The [engine tests](Tests.c) fed 7,200 rows through both batched and ordinary parsing, then compared the screen and retained history cell by cell after each batch. The [app test](Tests/AppTests.m) sent 8,192 numbered lines through a real shell and verified that the last 3,193 appeared in order.
+The [engine tests](Tests.c) compare batched and ordinary parsing cell by cell, including blank lines, cursor controls and repeated characters. The [app test](Tests/AppTests.m) checks Find across styled text, wide characters and combining marks, verifies concealed text stays hidden, and checks the last 3,193 lines of an 8,192-line shell burst in order.
 
 JTerm 0.2 implements a subset of Apple Terminal’s features. The split has a fixed midpoint. Older scrollback retains its original column widths. Complex emoji, input methods, accessibility, keyboard mapping and scripting compatibility have known limits.
 

@@ -1039,6 +1039,18 @@ int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCe
   return 1;
 }
 
+const void *vterm_screen_row(const VTermScreen *screen, int row)
+{
+  return getcell(screen, row, 0);
+}
+
+// Plain text consumers need neither the pen nor the full cell copy.
+const uint32_t *vterm_row_chars(const void *row, int col)
+{
+  const ScreenCell *cell = (const ScreenCell *)row + col;
+  return cell->pen.conceal ? NULL : cell->chars;
+}
+
 void vterm_history_cell(const void *row, int col, int cols, bool reverse, VTermScreenCell *cell)
 {
   const ScreenCell *intcell = (const ScreenCell *)row + col;

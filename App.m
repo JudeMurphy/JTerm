@@ -280,22 +280,44 @@ static VTermModifier modifiers(NSEvent *e) {
     }
 }
 
+// Find indexes UTF-16 units, while selections use terminal columns.
+static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, int *map) {
+    int cols;
+    const void *cells = terminalRow(t,row,&cols);
+    NSUInteger n = 0;
+    for (int c=lo; c<hi; c++) {
+        const uint32_t *chars = cells && c<cols ? vterm_row_chars(cells,c) : NULL;
+        uint32_t ch = chars ? chars[0] : 0;
+        if (!ch) ch = ' ';
+        else if (ch == UINT32_MAX) continue;
+        else if (ch > 0xffff || chars[1]) {
+            NSString *glyph = cellString(terminalCell(t,row,c));
+            [glyph getCharacters:text+n range:NSMakeRange(0,glyph.length)];
+            if (map) for (NSUInteger j=0; j<glyph.length; j++) map[n+j] = c;
+            n += glyph.length;
+            continue;
+        }
+        if (map) map[n] = c;
+        text[n++] = ch;
+    }
+    return n;
+}
+
 - (NSString *)textInRange:(NSRange)range {
     NSMutableString *text = [NSMutableString string];
+    unichar line[VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1];
     for (NSUInteger i=range.location; i<NSMaxRange(range); ) {
-        NSInteger row = (NSInteger)(i/_t->cols) - HistoryLimit;
-        NSMutableString *line = [NSMutableString string];
-        do {
-            VTermScreenCell cell = terminalCell(_t,(int)row,i%_t->cols);
-            [line appendString:cell.attrs.conceal ? @" " : cellString(cell)];
-            i++;
-        } while (i < NSMaxRange(range) && i%_t->cols);
-        while ([line hasSuffix:@" "]) [line deleteCharactersInRange:NSMakeRange(line.length-1,1)];
-        [text appendString:line];
+        int row = (int)(i/_t->cols) - HistoryLimit;
+        int lo = i%_t->cols;
+        int hi = MIN((NSUInteger)_t->cols,lo+NSMaxRange(range)-i);
+        NSUInteger n = rowText(_t,row,lo,hi,line,NULL);
+        while (n && line[n-1]==' ') n--;
+        i += hi-lo;
         if (i < NSMaxRange(range)) {
-            BOOL continued = row+1 >= 0 && row+1<_t->rows && vterm_state_get_lineinfo(_t->state,(int)row+1)->continuation;
-            if (!continued) [text appendString:@"\n"];
+            BOOL continued = row+1 >= 0 && row+1<_t->rows && vterm_state_get_lineinfo(_t->state,row+1)->continuation;
+            if (!continued) line[n++] = '\n';
         }
+        CFStringAppendCharacters((__bridge CFMutableStringRef)text,line,n);
     }
     return text;
 }
@@ -491,22 +513,33 @@ static VTermModifier modifiers(NSEvent *e) {
     NSInteger start = _selection.length ? (NSInteger)(_selection.location/_t->cols)-HistoryLimit :
         (previous ? _t->rows-1 : first);
     start = MAX(first,MIN(start,_t->rows-1));
+    unichar firstChar = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? [_query characterAtIndex:0] : 128;
     for (int i=0; i<=count; i++) @autoreleasepool {
         int row = first + (start-first+count+(previous ? -i : i))%count;
         NSInteger base = (HistoryLimit+row)*_t->cols;
-        NSMutableString *line = [NSMutableString string];
         int lo=0, hi=_t->cols;
+        const Line *saved = terminalHistoryLine(_t,row);
+        if (saved && saved->encoded && firstChar > ' ' && firstChar < 128) {
+            // Reject ASCII misses before replay. Styling can hide text or add spaces.
+            const unsigned char *bytes = saved->cells;
+            int j = 0;
+            while (j<saved->encoded && bytes[j]<128 && (bytes[j]|0x20)!=(firstChar|0x20)) j++;
+            if (j==saved->encoded) continue;
+        }
         if (i==0 && _selection.length) {
             if (previous) hi = _selection.location%_t->cols;
             else lo = MIN((NSUInteger)_t->cols, NSMaxRange(_selection)-base);
         }
-        int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1];
-        for (int c=lo; c<hi; c++) {
-            VTermScreenCell cell = terminalCell(_t,row,c);
-            NSString *s = cell.attrs.conceal ? @" " : cellString(cell);
-            for (int j=0; j<s.length; j++) map[line.length+j] = c;
-            [line appendString:s];
+        int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
+        unichar chars[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
+        NSUInteger n = rowText(_t,row,lo,hi,chars,map);
+        // Foundation handles Unicode case folding and confirms every candidate.
+        if (firstChar < 128) {
+            NSUInteger j = 0;
+            while (j<n && chars[j]<128 && (chars[j]|0x20)!=(firstChar|0x20)) j++;
+            if (j==n) continue;
         }
+        NSString *line = [NSString stringWithCharacters:chars length:n];
         NSRange match = [line rangeOfString:_query options:NSCaseInsensitiveSearch|(previous?NSBackwardsSearch:0)];
         if (match.location==NSNotFound || !match.length) continue;
         int left = map[match.location], right = map[NSMaxRange(match)-1];

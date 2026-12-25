@@ -94,6 +94,33 @@ static void runChecks(App *app) {
             assert(([rows[start+i] isEqual:[NSString stringWithFormat:@"bulk-%04d-abcdefg",5000+i]]));
         fprintf(stderr,"Ordered PTY burst and scrollback passed\n");
     }
+    @autoreleasepool {
+        Terminal *t = view.session.terminal;
+        NSMutableString *log = [NSMutableString stringWithString:@"\r\n"];
+        for (int i=0; i<256; i++) {
+            if (i==32) [log appendString:@"\033[8mNeedle\033[0m!\r\n"];
+            else if (i==64) [log appendString:@"界😀e\u0301 Ne\033[32med\033[0mLe  \r\n"];
+            else [log appendFormat:@"log row %d\r\n",i];
+        }
+        NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
+        terminalFeed(t,bytes.bytes,bytes.length);
+        [view sessionUpdated];
+        [view followPrompt];
+        assert([view.history containsString:@"\n      !\n"]);
+        assert([view.history containsString:@"\n界😀e\u0301 NeedLe\n"]);
+        [view setValue:@"needle" forKey:@"query"];
+        [view findPrevious:NO];
+        NSRange match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"NeedLe"]);
+        [view findPrevious:YES];
+        assert(NSEqualRanges(match,[[view valueForKey:@"selection"] rangeValue]));
+        [view setValue:@"😀é" forKey:@"query"];
+        [view findPrevious:YES];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"😀e\u0301"]);
+        [view followPrompt];
+        fprintf(stderr,"Concealment, Unicode columns, styled matches and Find wraparound passed\n");
+    }
     if (getenv("M4TERM_LEAK_CHECK")) {
         fprintf(stderr,"Starting baseline scan %d\n",NSProcessInfo.processInfo.processIdentifier);
         tick(7);

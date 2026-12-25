@@ -55,11 +55,8 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
 }
 
 // Replay only self-contained text and SGR rows, isolated from the live PTY and its callbacks.
-static void historyCell(Terminal *t, Line *line, int col, int cols, VTermScreenCell *cell) {
-    if (!line->encoded) {
-        vterm_history_cell(line->cells,col,cols,line->reverse,cell);
-        return;
-    }
+static const void *historyRow(Terminal *t, Line *line) {
+    if (!line->encoded) return line->cells;
     if (t->decoded != line) {
         if (!t->decoder || t->decoder->cols != line->cols) {
             if (t->decoder) vterm_free(t->decoder);
@@ -67,13 +64,29 @@ static void historyCell(Terminal *t, Line *line, int col, int cols, VTermScreenC
             vterm_set_utf8(t->decoder,1);
             vterm_state_set_default_colors(vterm_obtain_state(t->decoder),
                 &t->state->default_fg,&t->state->default_bg);
+            vterm_screen_reset(vterm_obtain_screen(t->decoder),1);
+        } else {
+            // Each encoded row restores the default pen. Only the previous cells remain.
+            vterm_input_write(t->decoder,"\r\033[2K",5);
         }
-        vterm_screen_reset(vterm_obtain_screen(t->decoder),1);
         vterm_input_write(t->decoder,line->cells,line->encoded);
         t->decoded = line;
     }
-    vterm_screen_get_cell(t->decoder->screen,(VTermPos){0,col},cell);
-    if (col == cols-1) cell->width = 1;
+    return vterm_screen_row(t->decoder->screen,0);
+}
+
+Line *terminalHistoryLine(Terminal *t, int row) {
+    if (row >= 0 || row < -t->history) return NULL;
+    return &t->lines[(t->head + row + t->limit) % t->limit];
+}
+
+const void *terminalRow(Terminal *t, int row, int *cols) {
+    *cols = t->cols;
+    if (row >= 0) return vterm_screen_row(t->screen,row);
+    Line *line = terminalHistoryLine(t,row);
+    if (!line) return NULL;
+    *cols = line->cols;
+    return historyRow(t,line);
 }
 
 static VTermScreenCell blank(Terminal *t) {
@@ -88,7 +101,8 @@ static int pop(int cols, VTermScreenCell *cells, void *ctx) {
     t->head = (t->head + t->limit - 1) % t->limit;
     Line *line = &t->lines[t->head];
     int n = line->cols < cols ? line->cols : cols;
-    for (int i=0; i<n; i++) historyCell(t,line,i,n,&cells[i]);
+    const void *row = historyRow(t,line);
+    for (int i=0; i<n; i++) vterm_history_cell(row,i,n,line->reverse,&cells[i]);
     for (int i = n; i < cols; i++) cells[i] = blank(t);
     return 1;
 }
@@ -183,7 +197,7 @@ static size_t simpleLine(const char *data, size_t length, size_t cols) {
         }
         if (i+1 >= end) break;
         unsigned c = p[i++];
-        if (c == '\r') return text && !styled && p[i]=='\n' ? i+1 : 0;
+        if (c == '\r') return (text || i==1) && !styled && p[i]=='\n' ? i+1 : 0;
         if (c == 27 && p[i]=='[') {
             size_t start = ++i;
             int digits = 0;
@@ -232,38 +246,42 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
 
     size_t offsets[1025];
     offsets[0] = 0;
-    int count = 0;
+    int count = 0, lastText = 0;
     while (count < 1024) {
         size_t at = offsets[count];
         size_t n = simpleLine(data+at,length-at,t->cols);
         if (!n) break;
         offsets[++count] = at+n;
+        if (n > 2) lastText = count;
     }
-    if (count <= t->rows) return 0;
+    // Keep a printable glyph in the parsed tail for subsequent REP commands.
+    if (lastText && count-lastText >= t->rows-1) count = lastText;
+    if (!count) return 0;
+    if (count <= t->rows) return vterm_input_write(t->vt,data,offsets[count]);
     // Process the first row too: the cursor may have returned over existing text.
     vterm_input_write(t->vt,data,offsets[1]);
     int tail = count - (t->rows-1);
     vterm_input_write(t->vt,data+offsets[tail],offsets[count]-offsets[tail]);
-    for (int i=1; i<tail; i++)
-        saveLine(t,t->cols,data+offsets[i],offsets[i+1]-offsets[i]-2,false,true);
+    for (int i=1; i<tail; i++) {
+        // Keep CR for empty rows since zero length denotes expanded cells.
+        size_t bytes = offsets[i+1]-offsets[i]-2;
+        saveLine(t,t->cols,data+offsets[i],bytes ? bytes : 1,false,true);
+    }
     return offsets[count];
 }
 #endif
 
 void terminalFeed(Terminal *t, const char *data, size_t length) {
 #ifndef M4TERM_REFERENCE
-    if (length >= 2048 && (t->state->pos.col || t->state->pos.row != t->rows-1)) {
-        const char *lf = memchr(data,'\n',length);
-        if (lf) {
-            size_t n = lf-data+1;
-            vterm_input_write(t->vt,data,n);
-            data += n;
-            length -= n;
-        }
-    }
     while (length >= 2048) {
         size_t n = scrollBatch(t,data,length);
-        if (!n) break;
+        if (!n) {
+            // Resume batching after a prompt, partial row or complex control line.
+            const char *lf = memchr(data,'\n',length);
+            if (!lf || t->alternate) break;
+            n = lf-data+1;
+            vterm_input_write(t->vt,data,n);
+        }
         data += n;
         length -= n;
     }
@@ -273,11 +291,11 @@ void terminalFeed(Terminal *t, const char *data, size_t length) {
 }
 
 VTermScreenCell terminalCell(Terminal *t, int row, int col) {
-    if (row < 0 && row >= -t->history) {
-        Line *line = &t->lines[(t->head + row + t->limit) % t->limit];
+    Line *line = terminalHistoryLine(t,row);
+    if (line) {
         if (col >= 0 && col < line->cols) {
             VTermScreenCell cell = {0};
-            historyCell(t,line,col,line->cols,&cell);
+            vterm_history_cell(historyRow(t,line),col,line->cols,line->reverse,&cell);
             return cell;
         }
     } else if (row >= 0) {

@@ -2,6 +2,33 @@
 
 Tested locally on December 24, 2026 on an Apple M4 with 24 GB of memory and macOS 26.6.2. The installed ARM64 app was checked with codesign and its scripting dictionary was read with sdef.
 
+## Scrollback and separated logs
+
+On the same M4, these local builds were compared against `8dfb037` at 104 × 29. **The gains depend on the workload.** Find skips ASCII rows that cannot contain the first query character. Text extraction reads each row directly and appends its UTF-16 text in one operation. The parser can now batch blank separators and resume batching after a complex line.
+
+| Median elapsed time | 8dfb037 | Local build | Speedup |
+| --- | ---: | ---: | ---: |
+| Find the last row in a full history | 20.49 ms | 1.95 ms | 10.5× |
+| Extract all history and screen text | 26.84 ms | 1.57 ms | 17.1× |
+| Colored log with blank lines, 20.2 MiB through the PTY | 214.63 ms | 56.65 ms | 3.79× |
+| Standard 21 bursts, 24.5 MiB through the PTY | 273.05 ms | 270.80 ms | 1.01× |
+| Standard parser-only workload | 21.73 ms | 22.81 ms | 0.95× |
+
+[Scrollback.m](Benchmarks/Scrollback.m) fills 4,096 history rows plus the screen with numbered ASCII, colored and UTF-8 lines. It times a case-insensitive search for `needle` with a single match at the end, then reads the entire text. It excludes window drawing, disk I/O and the clipboard. The query, frequency of candidate rows and amount of Unicode affect search time. Each process discards run zero and takes the median of ten runs. The table uses the median of four processes per build, alternating old → new → new → old twice. Run the same benchmark source in both checkouts.
+
+```sh
+mkdir -p .build
+/usr/bin/clang -arch arm64 -mcpu=apple-m4 -O3 -flto -fstack-protector-strong \
+  -I. -Ivendor/include -Ivendor/src -fobjc-arc Terminal.c vendor/src/*.c ascii.S \
+  Profiles.m Session.m Renderer.m Benchmarks/Scrollback.m -framework Cocoa \
+  -framework Metal -framework QuartzCore -framework CoreText -o .build/scrollback
+.build/scrollback
+```
+
+The separated log used a continuous burst from first write through the cursor reply. Each of 512 writes contained 1,024 rows, numbered from 0. Every eighth row was just CRLF. The remaining rows used the C format `"%04d \033[32mPASS\033[0m tests/日本/sample_%d.c\r\n"` with the row number in both fields. Two sessions per build each ran one warm-up and four measured bursts, in old → new → new → old order. The table reports the median over eight timed bursts per build.
+
+The unmodified [Throughput.c](Throughput.c) test used four completed sessions per build in the same order as the scrollback test. One original-build session failed to receive its initial cursor reply and was retried. Session totals were 272.36, 290.23, 250.93 and 273.74 ms before, and 270.19, 227.40, 271.40 and 313.49 ms after. The difference is within the run-to-run variation. Median idle cursor reply rose from 55.9 to 69.1 µs and app CPU time from 422.1 to 430.3 ms. The earlier five-terminal results below came from a separate round.
+
 ## Output optimization
 
 **The live app processed the mixed workload 2.73× faster.** The 5× goal would require 102.3 ms on this test. The previous build was [09fac43](https://github.com/JudeMurphy/JTerm/commit/09fac43270e3acff3136c1536b6841c9476064f9). Both Apple Development builds ran the same unmodified [Throughput.c](Throughput.c) executable in fresh 104 × 29 sessions on the M4, with the same settings and temporary shell startup file. The order was old → new → new → old, repeated twice. Each session used the 21 timed bursts and three warm-ups described below.

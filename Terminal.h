@@ -32,3 +32,6 @@ void terminalResize(Terminal *, int rows, int cols);
 void terminalFeed(Terminal *, const char *, size_t);
 VTermScreenCell terminalCell(Terminal *, int row, int col);
 uint32_t terminalRGB(Terminal *, VTermColor);
+// Borrowed until the next history lookup or terminal mutation.
+const void *terminalRow(Terminal *t, int row, int *cols);
+Line *terminalHistoryLine(Terminal *t, int row);
