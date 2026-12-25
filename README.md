@@ -18,7 +18,7 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-**401,408 lines in 187 milliseconds.** JTerm processed 24.5 MiB of mixed terminal output **2.73× faster** than the previous build on the same M4 Mac. That’s the median across four sessions per build. [See the measurements](#performance).
+**401,408 lines in 187 milliseconds.** On an Apple M4, JTerm processed 24.5 MiB of mixed terminal output **2.73× faster** than the previous build while using **44% less CPU time**. [See the benchmarks](#performance).
 
 JTerm is built for the moment a build log starts scrolling faster than you can read it. Split the view to inspect the first failure while the latest output keeps moving below. Mark a line, open another tab in the same directory, then save the whole workspace for tomorrow.
 
@@ -41,11 +41,27 @@ Each new session starts `/bin/zsh` as a login shell and reads your usual startup
 
 ## Performance
 
-The new build cut the median time for 21 bursts from **511.3 ms to 187.2 ms** and used **44% less app CPU time**. The parser alone ran **6.34× faster**. The full app also has to transfer bytes through the pseudo-terminal and answer cursor queries. The median idle query took 42.3 µs, up from 35.0 µs. [Paired results and test procedure](Verification.md#output-optimization)
+### What changed in JTerm
+
+JTerm now reads from the shell while the main thread processes the previous chunk. When a burst fills more than a screen, JTerm can keep complete lines in scrollback as text and decode them when you scroll, search or resize. [Metal still draws the grid in one call](#inside-jterm).
+
+We ran the [previous build](https://github.com/JudeMurphy/JTerm/commit/09fac43270e3acff3136c1536b6841c9476064f9) and [optimized build](https://github.com/JudeMurphy/JTerm/commit/9876979095fa04869195234350308c33a632694e) on the same M4. Each test processed 24.5 MiB of ASCII, ANSI color and UTF-8 output.
+
+| Test | Previous | Optimized | Speedup |
+| --- | ---: | ---: | ---: |
+| **Live app · 21 bursts, one cursor reply per burst** | 511.28 ms | **187.16 ms** | **2.73×** |
+| Live app · continuous output, one final reply | 196.53 ms | 65.06 ms | 3.02× |
+| [Parser only](Benchmarks/Parser.c) · input supplied directly in memory | 134.80 ms | 21.27 ms | 6.34× |
+
+The live tests start the timer at the first write of each burst and stop it when the terminal replies with the cursor position. The parser test skips the pseudo-terminal, window and renderer. All three exclude shell startup, command execution and the time until pixels appear on screen.
+
+Across four sessions per build, median app CPU time for the 21 bursts fell from **547.0 to 307.1 ms**. Idle cursor replies took slightly longer at the median (35.0 → 42.3 µs) and improved at the 95th percentile (66.7 → 56.2 µs). [Paired results and test procedure](Verification.md#output-optimization)
 
 ### Output processing time
 
-Lower is better. Each workload column shows the median time for one burst. The total covers all **21 timed bursts** in a session, seven per workload.
+JTerm’s 187.2 ms median was **32% shorter than Rio’s** and **79% shorter than Apple Terminal’s** on the same [21-burst workload](Throughput.c). The other apps ran in an earlier comparison on this Mac. Apple Terminal had one recorded session.
+
+Each workload column shows the median time for one burst. The total covers all 21 timed bursts in a session, seven per workload. Lower is better.
 
 | Terminal | Sessions | ASCII 2 MiB | ANSI color 1 MiB | UTF-8 512 KiB | Total 24.5 MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -53,7 +69,6 @@ Lower is better. Each workload column shows the median time for one burst. The t
 | Rio 0.5.32 | 4 | 17.98 ms | 11.04 ms | 12.16 ms | **274.2 ms** |
 | Ghostty 1.4.0 | 4 | 20.31 ms | 12.87 ms | 6.94 ms | **278.3 ms** |
 | kitty 0.51.1 | 4 | 30.57 ms | 23.07 ms | 12.07 ms | **459.7 ms** |
-| JTerm 0.2 original comparison | 4 | 32.20 ms | 29.52 ms | 23.42 ms | **544.3 ms** |
 | Apple Terminal 2.15 | 1 | 53.63 ms | 49.33 ms | 26.14 ms | **905.9 ms** |
 
 ### Response time, CPU and memory
@@ -66,14 +81,11 @@ The cursor query measures a round trip through the terminal while idle. CPU time
 | Rio 0.5.32 | 44.6 µs | 317.8 ms | 95.8 MiB | 107.2 MiB | 107.2 MiB |
 | Ghostty 1.4.0 | 44.7 µs | 676.1 ms | 112.2 MiB | 161.5 MiB | 115.7 MiB |
 | kitty 0.51.1 | 237.5 µs | 658.0 ms | 129.7 MiB | 140.3 MiB | 140.3 MiB |
-| JTerm 0.2 original comparison | 50.8 µs | 586.4 ms | 47.4 MiB | 123.2 MiB | 75.0 MiB |
 | Apple Terminal 2.15 | 137.6 µs | 1,006.1 ms | 58.8 MiB | 168.7 MiB | 101.7 MiB |
 
-**How to read the results.** All five apps ran the [same workload](Throughput.c) at 104 × 29 on an Apple M4 with 24 GB of memory and macOS 26.6.2. The optimized JTerm row comes from a later retest. The original comparison rows are unchanged. The 2.73× speedup uses the previous build rerun alongside the optimized build. Each figure is the median of the session results. Apple Terminal has one session, so its run-to-run variation is unknown. Fonts and scrollback limits differed across apps.
+All five apps used a 104 × 29 grid on an Apple M4 with 24 GB of memory and macOS 26.6.2. Fonts and scrollback limits differed. Figures are medians across sessions. Warm-ups and pauses are excluded. The [original five-terminal comparison](Verification.md#five-terminal-comparison) includes the earlier JTerm results.
 
-Timing starts at the first write and ends at the terminal’s cursor-position reply. Warm-ups and pauses are excluded. This measures output processing. Startup, command execution and the time until pixels appear on screen are outside the test.
-
-[Every session time, throughput and test conditions](Verification.md#five-terminal-comparison) · [Run the comparison yourself](#reproduce-the-benchmarks)
+[Run the comparison yourself](#reproduce-the-benchmarks)
 
 ## Working in JTerm
 
@@ -167,7 +179,7 @@ Run the following command in each app, one at a time. Keep the window in front a
 
 Each run prints median milliseconds per burst, median MiB/s and the total time for all 21 measured bursts. It saves a uniquely named CSV in `.build/`. The CSV records burst times, cumulative CPU time, physical footprint, resident memory and peak footprint. Run zero is the warm-up for each workload. To reproduce the total, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0`. Omit the directory argument to save in the system temporary directory.
 
-The [mixed parser benchmark](Verification.md#output-optimization) isolates the engine from the pseudo-terminal and renderer. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
+Follow the [parser benchmark instructions](Verification.md#parser-only) to time the engine on the same mix of text. For a separate 10 MiB plain-text test, `make bench` compares a reference path against bulk ASCII handling, circular scrolling and batched history.
 
 ## Reliability and limits
 
@@ -179,7 +191,9 @@ The [mixed parser benchmark](Verification.md#output-optimization) isolates the e
 | `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |
 
-**Zero bytes flagged in the signed build on this Mac.** Three rebuilds passed the engine, 30-window and full-process leak checks. The installed app also returned zero after the output benchmark, Find and Clear Scrollback. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [before and after scans](Verification.md#reliability-and-memory) for the scope of these results.
+**Four leak checks reported zero leaked bytes** on the optimized Apple Development build. They covered the engine, 30 window lifecycles, the full test process and the installed app after the output benchmark. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [before and after scans](Verification.md#leak-retest) for the scope of these results.
+
+The [engine tests](Tests.c) fed 7,200 rows through both batched and ordinary parsing, then compared the screen and retained history cell by cell after each batch. The [app test](Tests/AppTests.m) sent 8,192 numbered lines through a real shell and verified that the last 3,193 appeared in order.
 
 JTerm 0.2 implements a subset of Apple Terminal’s features. The split has a fixed midpoint. Older scrollback retains its original column widths. Complex emoji, input methods, accessibility, keyboard mapping and scripting compatibility have known limits.
 
