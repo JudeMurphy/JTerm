@@ -5,6 +5,7 @@
 <p align="center">
   <a href="#build-and-run">Get started</a> ·
   <a href="#run-an-agent-without-a-terminal">Agent runner</a> ·
+  <a href="#background-jobs">Background jobs</a> ·
   <a href="#find-a-path-in-colored-output">Find a path</a> ·
   <a href="#agent-skill">Agent skill</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -65,6 +66,25 @@ REQUESTS
 ```
 
 In a client, launch once, write and flush one JSON line, read one reply, then repeat. Close stdin to finish and check the exit status. Keep each worker inside one approved session and project. Check every operation against the agent’s permissions. Never grant unrestricted approval to a launcher. To opt out, remove the project’s launcher reference. No shell or agent settings change during the build.
+
+### Background jobs
+
+Use [`jterm-jobs`](Tools/Jobs) for independent builds and tests that need live output, cancellation, concurrency limits or dependencies. The Rust runner uses one macOS event queue, with no terminal window, PTY or shared daemon. The example runs two checks concurrently. The third starts only when both succeed.
+
+```sh
+make jobs
+.build/jterm-jobs --jobs 4 <<'JOBS'
+{"op":"run","id":1,"argv":["/usr/bin/head","-n","1","Engine.rs"]}
+{"op":"run","id":2,"argv":["/usr/bin/wc","-l","Engine.rs"]}
+{"op":"run","id":3,"argv":["/usr/bin/grep","-nF","literal_pattern","Engine.rs"],"after":[1,2]}
+JOBS
+```
+
+Read events continuously. Match each `output` chunk by ID, stream and offset. Check every `error` and `done` event. Send `{"op":"cancel","id":3}` to cancel pending work or kill a running group. Closing stdin drains accepted work. Use `--logs /trusted/dir --preview 4096` only when authorized to retain full logs.
+
+For [repeated reads](#background-job-throughput), an optional JUtils library runs in the same process. Pass `--jcore` with the **host-approved absolute path** to `libjcore.dylib`. Send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
+
+One runner serves one approved project and permission boundary. Validate every operation before submission. A `run` request can execute arbitrary programs with the caller's access. See the [protocol and limits](Tools/Jobs/README.md) for scheduling, cancellation and log retention. To opt out, close the session and stop invoking the runner.
 
 ### Find a path in colored output
 
@@ -157,6 +177,28 @@ make -j4 agent .build/agent-bench
 The driver runs `/usr/bin/true`, a shell script that checks `Engine.rs` and extracts one function signature with grep and sed, and `/bin/cat` on 32,768 colored progress records. Carriage returns keep the bytes identical through the PTY. The alternatives invoke the program directly, through `/usr/bin/env`, with `/bin/zsh -f -c 'exec "$@"' runner` or via `/usr/bin/script -q /dev/null`. Only `script` creates a PTY. No route opens a GUI.
 
 After one warm-up per route and width, the driver rotates launch order for 25 batches at one job and 10 at higher widths. System caches stay warm. Each batch spans the first launch through the last child’s exit and stdout collection. Every sample must return success and identical bytes. Rates divide completions by total batch wall time. p95 uses nearest rank. The driver uses `wait4` for CPU and peak resident memory of individual children. Busy cores divide charged CPU seconds by wall seconds. This excludes the driver’s own CPU time.
+
+### Background job throughput
+
+Each request read the first line of `Engine.rs` on the M4 above. **JCore handled 5.52× as many reads per second** as fresh macOS `/usr/bin/head -n 1 Engine.rs` processes at width 30. Launching the same program through the event runner cost throughput at 4 of the five widths. Prefer a direct launch for a single command.
+
+| Requests per wave | Direct head/s | Runner + head/s | Runner + JCore/s | JCore vs direct | JCore warm wave p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 935 | 975 | 8,471 | 9.06× | 0.040 ms |
+| 8 | 4,541 | 3,330 | 11,850 | 2.61× | 0.185 ms |
+| 16 | 5,088 | 4,434 | 20,267 | 3.98× | 0.280 ms |
+| 30 | 5,475 | 5,032 | 30,231 | 5.52× | 0.465 ms |
+| 100 | 5,775 | 5,696 | 50,213 | 8.69× | 1.517 ms |
+
+The [Rust benchmark](Tools/Jobs/examples/jobs.rs) rotated the three routes across six batches per width. Each batch issued 24 waves at width 1 and four waves otherwise. Direct launches used prepared worker threads. Each runner batch included startup and shutdown. JCore serviced requests serially in one session. The driver checked every status and byte. [Raw results](Benchmarks/jobs.csv) include first and warm wave latencies, CPU milliseconds per request, average cores and peak RSS in MiB. Darwin `wait4` records usage for each direct child or runner. Peak RSS is the largest value reported for one child. Driver CPU and memory are excluded. The first request at width 1 took 1.952 ms with JCore versus 0.885 ms directly at the median. Filesystem caches stayed warm. These figures measure repeated reads only. Builds, terminal rendering and model time are outside this test.
+
+To reproduce, build [JUtils](https://github.com/JudeMurphy/JUtils) with its `scripts/release.sh`, then run from this checkout with `JCORE` set to the absolute path of that trusted build's `dist/libjcore.dylib`.
+
+```sh
+make jobs
+cargo build --locked --release --manifest-path Tools/Jobs/Cargo.toml --target-dir .build/jobs --example jobs
+JCORE="$JCORE" .build/jobs/release/examples/jobs
+```
 
 ### Search and scrollback
 
@@ -341,6 +383,7 @@ When refreshing results, replace the headline, chart and tables together. Show o
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the existing bundle on packaging failure |
 | `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history, resizing and benchmark calculations |
 | `make test-agent` | Launcher arguments, binary streams, working directory, environment, closed input, signals, status, launch errors and 32 concurrent clients |
+| `make test-jobs` | Background queues, cancellation, stream ordering, binary logs, malformed requests, disconnects, dependencies and 100 queued tasks |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
 | `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |

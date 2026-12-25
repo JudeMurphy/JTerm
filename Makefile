@@ -21,6 +21,21 @@ all: $(BIN)
 
 agent: .build/jterm-exec
 
+JOBS_FLAGS = --locked --manifest-path Tools/Jobs/Cargo.toml --target-dir .build/jobs
+JOBS_SOURCE = Tools/Jobs/Cargo.toml Tools/Jobs/Cargo.lock $(wildcard Tools/Jobs/src/*.rs)
+
+jobs: .build/jterm-jobs
+
+.build/jterm-jobs: $(JOBS_SOURCE) Makefile rust-toolchain.toml
+	cargo build $(JOBS_FLAGS) --release --bin jterm-jobs --target aarch64-apple-darwin --target x86_64-apple-darwin
+	lipo -create .build/jobs/aarch64-apple-darwin/release/jterm-jobs .build/jobs/x86_64-apple-darwin/release/jterm-jobs -output $@
+	codesign --force --sign - --timestamp=none $@
+	lipo $@ -verify_arch arm64 x86_64
+	codesign --verify --strict --all-architectures $@
+
+test-jobs: jobs
+	JTERM_JOBS="$(CURDIR)/.build/jterm-jobs" cargo test $(JOBS_FLAGS)
+
 .build/jterm-exec-%: Tools/Exec.rs Makefile rust-toolchain.toml
 	mkdir -p .build
 	rustc $(RUSTFLAGS) -C strip=symbols --target $*-apple-darwin $< -o $@
@@ -75,7 +90,7 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test .build/compare-test test-agent
+test: .build/test .build/compare-test test-agent test-jobs
 	.build/test
 	.build/compare-test
 
@@ -121,4 +136,4 @@ sanitize: .build/engine.a
 check-app: $(CHECK_BIN)
 	$<
 
-.PHONY: all agent test test-agent sanitize bench check-app
+.PHONY: all agent jobs test-jobs test test-agent sanitize bench check-app

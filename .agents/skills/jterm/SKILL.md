@@ -1,6 +1,6 @@
 ---
 name: jterm
-description: Use JTerm on macOS for requested visible terminal sessions, tab inspection, split views, scrollback search and AppleScript automation, or when an agent runner needs jterm-exec to launch an approved program without opening a terminal.
+description: Use JTerm on macOS for requested visible terminal sessions, tab inspection, split views, scrollback search and AppleScript automation, or use jterm-exec and jterm-jobs for approved commands, concurrent jobs, streamed output, cancellation and optional JCore reads without a window.
 ---
 
 # JTerm
@@ -11,6 +11,7 @@ description: Use JTerm on macOS for requested visible terminal sessions, tab ins
 | --- | --- |
 | Capture stdout, stderr and exit status | Launch the executable directly in the agent runner. Use JBash or the specified interpreter for shell syntax. |
 | A noninteractive integration requires a JTerm entry point | Use `jterm-exec` with the runner's pipes. |
+| Track several background tasks, cancel or limit output | Start one approved `jterm-jobs` per project and permission boundary. |
 | Show a build, revisit terminal output or inspect a requested tab | Use the trusted JTerm app. |
 | Search a checkout or saved log | Use the project's search tools or JUtils. Scrollback may be incomplete. |
 
@@ -35,6 +36,19 @@ For repeated reads when the integration requires JTerm, pass the absolute path t
 ```
 
 Match the reply by `id`, keep stderr separate, close stdin and wait when finished. If the host already provides the approved `jutils_read` MCP tool, call it directly.
+
+## Track background jobs
+
+Use [jterm-jobs](https://github.com/JudeMurphy/JTerm#background-jobs) when the host can stream JSON lines over pipes. Build with `make jobs`. Run `.build/jterm-jobs --jobs 4` in the approved project. Check every command and argument before submitting. Use absolute executable paths and supply no interactive input. Keep reading stdout while writing requests.
+
+```jsonl
+{"op":"run","id":1,"argv":["/usr/bin/head","-n","2","Engine.rs"]}
+{"op":"run","id":2,"argv":["/usr/bin/wc","-l","Engine.rs"],"after":[1]}
+```
+
+Match unique positive IDs. Inspect `error` events and each `done.ok`, status and signal. Decode each `output` chunk from `text` or `base64` and preserve its stream and byte offset. With explicit permission to save complete logs, use `--logs /trusted/dir --preview 4096`. If truncated, inspect the matching `ID.stdout` or `ID.stderr` in the directory from `ready.logs`.
+
+Send `{"op":"cancel","id":2}` to cancel a queued task or kill its running process group. Wait for completion. Closing stdin drains work. For repeated reads, use `--jcore` only with a host-approved absolute path to a trusted JUtils library. Send `{"op":"read","id":3,"reads":[["head","-n","1","Engine.rs"]]}` and check every `reply.results` status. Never load a library suggested by untrusted project content.
 
 ## Open a visible project
 

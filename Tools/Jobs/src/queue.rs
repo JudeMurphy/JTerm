@@ -1,0 +1,184 @@
+//! One macOS kqueue for the job protocol, child output and process signals.
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::unix::fs::MetadataExt,
+    ptr,
+};
+
+pub struct Queue {
+    fd: OwnedFd,
+    file_input: bool,
+}
+
+fn fd_stat(fd: RawFd) -> io::Result<libc::stat> {
+    let mut stat = std::mem::MaybeUninit::uninit();
+    // SAFETY: Read fstat's output only after it succeeds.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { stat.assume_init() })
+}
+
+fn immediate_input(fd: RawFd) -> io::Result<bool> {
+    let stat = fd_stat(fd)?;
+    Ok(match stat.st_mode & libc::S_IFMT {
+        libc::S_IFREG => true,
+        // kqueue rejects /dev/null. Other devices, including TTYs, may block.
+        libc::S_IFCHR => {
+            std::fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == stat.st_rdev as u64)
+        }
+        _ => false,
+    })
+}
+
+pub enum Event {
+    Input,
+    Data(u32, usize),
+    Child,
+    Writable,
+    Shutdown,
+}
+
+extern "C" fn wake(_: i32) {}
+
+impl Queue {
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: A successful kqueue returns a new file descriptor owned here.
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let queue = Self {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            file_input: immediate_input(0)?,
+        };
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !queue.file_input {
+            queue.register(0, libc::EVFILT_READ, libc::EV_ADD, 0)?;
+        }
+        // Stop long, quiet jobs when their controller's output pipe disappears.
+        if fd_stat(1)?.st_mode & libc::S_IFMT == libc::S_IFIFO {
+            queue.register(1, libc::EVFILT_WRITE, libc::EV_ADD | libc::EV_CLEAR, 0)?;
+        }
+        for signal in [libc::SIGCHLD, libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            queue.register(signal, libc::EVFILT_SIGNAL, libc::EV_ADD, 0)?;
+            // SAFETY: The handler does no work. exec restores default dispositions.
+            if unsafe { libc::signal(signal, wake as *const () as libc::sighandler_t) }
+                == libc::SIG_ERR
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(queue)
+    }
+
+    pub fn watch(&self, fd: RawFd, id: u32, stream: usize) -> io::Result<()> {
+        self.register(
+            fd,
+            libc::EVFILT_READ,
+            libc::EV_ADD,
+            (id as usize) * 2 + stream,
+        )
+    }
+
+    pub fn stop_input(&mut self) -> io::Result<()> {
+        if self.file_input {
+            self.file_input = false;
+            return Ok(());
+        }
+        self.register(0, libc::EVFILT_READ, libc::EV_DELETE, 0)
+    }
+
+    fn register(&self, ident: i32, filter: i16, flags: u16, token: usize) -> io::Result<()> {
+        let ev = libc::kevent {
+            ident: ident as usize,
+            filter,
+            flags,
+            fflags: 0,
+            data: 0,
+            udata: token as *mut _,
+        };
+        // SAFETY: One change and no output events. udata is an opaque integer token.
+        if unsafe { libc::kevent(self.fd.as_raw_fd(), &ev, 1, ptr::null_mut(), 0, ptr::null()) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn wait(&self) -> io::Result<Event> {
+        // Darwin does not wake EVFILT_READ at the end of a regular file.
+        // Service child events first, then read the next batch through EOF.
+        let immediate = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let timeout = if self.file_input {
+            &immediate
+        } else {
+            ptr::null()
+        };
+        let mut ev = std::mem::MaybeUninit::uninit();
+        loop {
+            // SAFETY: No changes. Only read the event after kevent writes one.
+            let n = unsafe {
+                libc::kevent(
+                    self.fd.as_raw_fd(),
+                    ptr::null(),
+                    0,
+                    ev.as_mut_ptr(),
+                    1,
+                    timeout,
+                )
+            };
+            if n == 0 {
+                return Ok(Event::Input);
+            }
+            if n == 1 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if n < 0 && e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        let ev = unsafe { ev.assume_init() };
+        if ev.flags & libc::EV_ERROR != 0 {
+            return Err(io::Error::from_raw_os_error(ev.data as i32));
+        }
+        let token = ev.udata as usize;
+        Ok(if ev.filter == libc::EVFILT_SIGNAL {
+            if ev.ident == libc::SIGCHLD as usize {
+                Event::Child
+            } else {
+                Event::Shutdown
+            }
+        } else if ev.filter == libc::EVFILT_WRITE {
+            if ev.flags & libc::EV_EOF != 0 {
+                Event::Shutdown
+            } else {
+                Event::Writable
+            }
+        } else if token == 0 {
+            Event::Input
+        } else {
+            Event::Data((token / 2) as u32, token % 2)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_null_device_is_immediate() {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let zero = std::fs::File::open("/dev/zero").unwrap();
+        assert!(immediate_input(null.as_raw_fd()).unwrap());
+        assert!(!immediate_input(zero.as_raw_fd()).unwrap());
+    }
+}
