@@ -296,8 +296,8 @@ static VTermModifier modifiers(NSEvent *e) {
 extern uint64_t search_mask(const void *, size_t);
 extern uint32_t unicode_probe(const void *, size_t);
 extern bool unicode_candidate(const void *, size_t, uint32_t);
-extern bool search_candidate(const void *, size_t, uint8_t, uint8_t, uint64_t);
-extern bool plain_candidate(const void *, size_t, const void *, size_t);
+extern bool search_row(const void *, size_t, uint8_t, uint8_t, uint64_t, const uint64_t (*)[128], uint64_t);
+extern uint64_t literal_pattern(const void *, size_t, uint64_t (*)[128]);
 extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
@@ -705,6 +705,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     uint64_t required = query ? search_mask(query,_query.length) : 0;
     // A middle pair avoids common prefixes. A one-character query checks just its first byte.
     NSUInteger length = query ? _query.length : 0;
+    uint64_t masks[128];
+    uint64_t goal = query ? literal_pattern(query,length,&masks) : 0;
     NSUInteger key = length > 1 ? (length-1)/2 : 0;
     // 128 cannot match any ASCII cell.
     uint8_t lead = length ? query[key] : 128, second = length>1 ? query[key+1] : 0;
@@ -724,8 +726,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         if (saved && (required || unicode)) {
             bool possible = !saved->encoded ? cellCandidate(saved,lead,second,unicode) :
                 unicode ? unicode_candidate(saved->cells,saved->encoded,unicode) :
-                search_candidate(saved->cells,saved->encoded,lead,second,required) &&
-                plain_candidate(saved->cells,saved->encoded,query,length);
+                search_row(saved->cells,saved->encoded,lead,second,required,&masks,goal);
             if (!possible) {
                 saved->missedSearch = _searchID;
                 continue;

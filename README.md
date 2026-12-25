@@ -14,9 +14,10 @@
 
 | M4 MacBook Air | JTerm median | Test details |
 | --- | ---: | --- |
-| [Process 24.5 MiB of output](#terminal-output-and-response) | **95.0 MiB/s** | 1.08× Ghostty · 3.51× Apple Terminal |
-| [Find `error` in multilingual output](#search-and-scrollback) | **0.587 ms** | First search, match on the last row |
-| [Navigate a mixed build log](#search-and-scrollback) | **0.294 ms** | Eight forward and eight backward searches |
+| [Process 24.5 MiB of output](#terminal-output-and-response) | **121.4 MiB/s** | 1.38× Ghostty · 4.49× Apple Terminal |
+| [Find `src/lib.rs` in colored search results](#search-and-scrollback) | **0.489 ms** | First search across 4,096 saved rows and the screen |
+| [Find `error` in multilingual output](#search-and-scrollback) | **0.571 ms** | First search, match on the last row |
+| [Navigate a mixed build log](#search-and-scrollback) | **0.290 ms** | Eight forward and eight backward searches |
 
 The terminals ran separately on the same Mac. The throughput test ends at the cursor reply. The search tests measure JTerm alone and exclude keystrokes and drawing.
 
@@ -43,12 +44,14 @@ Each new session starts `/bin/zsh` as a login shell and reads your usual startup
 
 ## Agent skill
 
-The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code open a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) to run scripts and capture status, and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files.
+The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code open a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) to run scripts and capture status, and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files. The [agent command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) helps you choose the right tool for each task.
 
 | Agent | Example prompt |
 | --- | --- |
 | Codex | `$jterm Open this project in a fresh JTerm window and verify its working directory.` |
 | Claude Code | `/jterm Show me how to scroll through a build log while watching new output in the same session.` |
+
+To revisit a file in a visible build log, use **⌘F** and enter a path such as `src/lib.rs`. Find follows the path across color changes within a display row. For a complete list of files, search the repository directly. Scrollback can omit older rows and wrap long paths.
 
 Both agents share one skill in this checkout. To adopt it elsewhere, copy the [skill folder](.agents/skills/jterm) into the project's `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. For both, keep the Codex copy and the relative link `.claude/skills/jterm` → `../../.agents/skills/jterm`. Install JTerm separately. Remove the project skill entries to opt out.
 
@@ -70,20 +73,20 @@ JTerm results are medians of four runs per workload using the ARM64 slice of the
 
 ### Terminal output and response
 
-JTerm processed **401,408 lines in 258.01 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
+JTerm processed **401,408 lines in 201.81 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
 
-![For 24.5 MiB of terminal output, JTerm delivered 1.06× the throughput of Rio, 1.08× Ghostty, 1.78× kitty and 3.51× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
+![For 24.5 MiB of terminal output, JTerm delivered 1.36× the throughput of Rio, 1.38× Ghostty, 2.28× kitty and 4.49× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
 
 The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
 
 | Workload | Result |
 | --- | ---: |
-| PTY throughput for 24.5 MiB | **95.0 MiB/s** |
-| Idle cursor reply | 68.69 µs |
-| Idle cursor reply, p95 | 89.42 µs |
-| Terminal CPU during burst test | 463.02 ms |
-| Peak terminal memory footprint | 128.20 MiB |
-| Parse the same 24.5 MiB in memory | 22.29 ms |
+| PTY throughput for 24.5 MiB | **121.4 MiB/s** |
+| Idle cursor reply | 37.29 µs |
+| Idle cursor reply, p95 | 59.88 µs |
+| Terminal CPU during burst test | 386.11 ms |
+| Peak terminal memory footprint | 125.31 MiB |
+| Parse the same 24.5 MiB in memory | 22.20 ms |
 
 Each session measured 101 idle cursor replies. The p95 value is the median of the four session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
@@ -93,42 +96,46 @@ Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find se
 
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
-| Find `error` in a build log | 0.080 ms | — |
-| Find `error` in a build log with many near matches | 0.463 ms | — |
-| Find `error` after multilingual tests | 0.587 ms | — |
+| Find `error` in a build log | 0.084 ms | — |
+| Find `error` in a build log with many near matches | 0.391 ms | — |
+| Find `error` after multilingual tests | 0.571 ms | — |
+| Find `src/lib.rs` in colored search results | 0.489 ms | — |
+| Find `src/lib.rs` in plain search results | 0.475 ms | — |
 | Find `test failed` in a colored log | 0.080 ms | — |
-| Find `❌` after colored ASCII test output | 78.15 µs | — |
-| Find `❌` after multilingual test output | 79.05 µs | — |
-| Find `❌`, `⚠`, `🛑` and `🚨` in the multilingual log, total | 252.20 µs | — |
-| Find `needle` in a mixed log | 0.279 ms | 77.50 ns |
-| Walk eight hits forward and back in a mixed log | 0.294 ms | 0.698 µs |
-| Read colored log history | 0.356 ms | — |
-| Read the colored log after Select All | 0.345 ms | 9.55 µs |
-| Read a colored emoji log after Select All | 0.387 ms | 8.90 µs |
-| Read mixed log history after Find, unchanged on repeat | 0.420 ms | 16.50 ns |
-| Read the visible screen, unchanged on repeat | 8.38 µs | 23.00 ns |
-| Read the visible screen, edited on repeat | 8.10 µs | 2.90 µs |
-| Read a 1,024-row selection, unchanged on repeat | 0.129 ms | 16.50 ns |
-| Read a log with decomposed accents after Select All | 0.410 ms | 8.85 µs |
+| Find `❌` after colored ASCII test output | 85.15 µs | — |
+| Find `❌` after multilingual test output | 79.65 µs | — |
+| Find `❌`, `⚠`, `🛑` and `🚨` in the multilingual log, total | 258.55 µs | — |
+| Find `needle` in a mixed log | 0.275 ms | 75.75 ns |
+| Walk eight hits forward and back in a mixed log | 0.290 ms | 0.709 µs |
+| Read colored log history | 0.332 ms | — |
+| Read the colored log after Select All | 0.331 ms | 9.68 µs |
+| Read a colored emoji log after Select All | 0.380 ms | 9.00 µs |
+| Read mixed log history after Find, unchanged on repeat | 0.412 ms | 16.00 ns |
+| Read the visible screen, unchanged on repeat | 7.50 µs | 22.25 ns |
+| Read the visible screen, edited on repeat | 7.98 µs | 2.77 µs |
+| Read a 1,024-row selection, unchanged on repeat | 0.125 ms | 17.00 ns |
+| Read a log with decomposed accents after Select All | 0.420 ms | 9.00 µs |
 
 | Select All workload | Parse input | First read | Repeat read |
 | --- | ---: | ---: | ---: |
-| 104 columns · RGB · 64 bytes per row | 0.575 ms | 0.336 ms | 6.40 µs |
-| 104 columns · RGB · 128 bytes per row | 0.585 ms | 0.565 ms | 14.05 µs |
-| 320 columns · green PASS · 64 bytes per row | 0.808 ms | 1.110 ms | 12.95 µs |
-| 640 columns · green PASS · 64 bytes per row | 1.270 ms | 0.749 ms | 16.73 µs |
+| 104 columns · RGB · 64 bytes per row | 0.533 ms | 0.328 ms | 6.58 µs |
+| 104 columns · RGB · 128 bytes per row | 0.555 ms | 0.532 ms | 14.05 µs |
+| 320 columns · green PASS · 64 bytes per row | 0.779 ms | 1.046 ms | 12.98 µs |
+| 640 columns · green PASS · 64 bytes per row | 1.203 ms | 0.860 ms | 18.53 µs |
 
-Find can skip saved rows without decoding them. If you then read the full history, JTerm decodes those rows on demand. [Finding `needle` and reading the mixed log](Verification.md#finding-words-in-build-and-test-logs) took **0.695 ms** together, using the median of the combined time in each run.
+The path tests use generated search results with file names, line numbers and Rust snippets. Every preceding row contains `src/lib_test.rs`. The plain and colored tests show the same text.
+
+Find can skip saved rows without decoding them. If you then read the full history, JTerm decodes those rows on demand. [Finding `needle` and reading the mixed log](Verification.md#finding-paths-in-command-output) took **0.679 ms** together, using the median of the combined time in each run.
 
 The edited screen and Select All tests add one character before each repeat. Unchanged screen, selection and mixed history reads use ten batches of 32 calls. The repeated `needle` search uses the same batching, clearing the selection each time. Other repeats use ten runs. These timings measure in-process work and exclude drawing, AppleScript transport, clipboard transfers, file I/O and printing. A dash marks an unmeasured case.
 
-[Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/letters.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
+[Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/paths.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
 
 ## Why JTerm is fast
 
 JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing.
 
-For ASCII searches, Find checks adjacent letters before decoding saved text, allowing for color changes between letters. On plain ASCII rows, Rust can check an entire 3–32 byte query without spaces. On multilingual rows, it can skip a row missing a required letter while keeping possible case-folded matches such as `ß` and `ss` for Foundation.
+For ASCII searches, Find checks adjacent letters before decoding saved text. For queries of 3 to 64 printable ASCII characters without spaces, Rust uses the Shift-And algorithm to check the entire query in one pass across color changes. On multilingual rows, it can skip a row missing a required letter while keeping possible case-folded matches such as `ß` and `ss` for Foundation.
 
 For queries beginning with a symbol such as `❌`, Rust can rule out a row if it lacks a required UTF-8 byte. For kana, Han and Hangul, it only skips ASCII rows so equivalent spellings remain eligible. Foundation confirms each new match. Each pane remembers up to 32 successful search steps for the current query, starting selection and direction. New input, a reset, a resize or any change in saved rows clears those steps.
 
@@ -229,7 +236,7 @@ make .build/throughput .build/parser .build/scrollback
 .build/throughput .build
 .build/parser
 .build/scrollback
-for mode in build progress status marker symbols changes navigate color search selection emoji decomposed viewport live section rgb styled wide ultrawide; do
+for mode in build paths files progress status marker symbols changes navigate color search selection emoji decomposed viewport live section rgb styled wide ultrawide; do
   .build/scrollback "--$mode"
 done
 ```

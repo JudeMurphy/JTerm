@@ -4,11 +4,55 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
+### Finding paths in command output
+
+[Four alternating pairs](Benchmarks/paths.csv) compare the current build (`universal`) with [69b912f](https://github.com/JudeMurphy/JTerm/commit/69b912f) (`previous`). Both builds ran the same [benchmark driver](Benchmarks/Scrollback.m), inputs and compiler settings. Each process loads 5,120 generated search results into a 104 × 29 grid with 4,096 saved rows. Find starts at the oldest retained row and reaches a single matching path on the final screen row. Timing excludes generating output, file system access, keystrokes and drawing. The driver checks the complete selected string after each search.
+
+| In-process median | 69b912f | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| Find `src/lib.rs` in colored output | 2,447.05 µs | 489.25 µs | 5.00× |
+| Find the same path in plain output | 588.25 µs | 475.35 µs | 1.24× |
+| Find `error` among build lines with near matches | 461.45 µs | 391.30 µs | 1.18× |
+| Find `error` in an ordinary ASCII build log | 82.00 µs | 84.10 µs | 0.98× |
+| Find `error` in multilingual test output | 570.00 µs | 571.45 µs | 1.00× |
+| Find `❌` after ASCII test output | 78.35 µs | 85.15 µs | 0.92× |
+| Find `needle` and read mixed history | 669.85 µs | 678.88 µs | 0.99× |
+| First Select All read at 640 columns | 714.85 µs | 859.60 µs | 0.83× |
+
+`--paths` generates file names, line numbers and Rust snippets for 20 packages. Each package has 256 results from `src/lib_test.rs`. The path is magenta and the line number is green. `--files` draws the same text without colors. Both append `crates/main/src/lib.rs:18:pub fn build() {}` and search for `src/LIB.rs`, checking that Find selected `src/lib.rs` case-insensitively. These are terminal searches of already loaded text. Neither workload runs a repository search tool.
+
+The Rust Shift-And filter keeps a 1 KiB table per active search on the stack. It tracks overlapping prefixes as it reads an encoded row, skipping color changes and preserving the existing fallback for Unicode. Foundation confirms the final match against visible text. The gain depends on how often unrelated rows contain the same letters and adjacent pair as the query.
+
+The ordinary ASCII and symbol searches were slower, as was the 640-column extraction. That extraction does not invoke Find. The CSV includes all runs. Ratios use unrounded medians. The combined mixed-log result takes the median of each process’s sum of `first_find_ms` and `first_history_ms`.
+
+The [four PTY sessions](Benchmarks/pty-current.csv) ran separately from the in-process tests. The README compares them with [earlier runs of other terminals](Benchmarks/earlier-terminals.csv) on the same Mac. PTY throughput can vary between sessions and does not measure the search filter.
+
+### Current search checks
+
+The GUI tests place matching and mismatching ASCII tokens of lengths 3 through 64 at every offset that fits an 81-byte row. They insert color sequences at every boundary of sample paths and identifiers, including overlapping prefixes and a 64-byte query. They also exercise malformed control sequences, spaces, longer queries and Unicode fallback. In a saved build log, Find skips a similarly named test file and a concealed path, then selects the correct path across a color change.
+
+On the M4, `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed. Both Rust files passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Both native slices passed packaging and signature checks. Intel execution and older macOS versions remain unverified.
+
+### Reproduce the current measurements
+
+```sh
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
+old=$(mktemp -d "$PWD/.build/old.XXXXXX")
+git archive 69b912f | tar -xf - -C "$old"
+cp Benchmarks/Scrollback.m "$old/Benchmarks/"
+make -C "$old" -j4 .build/parser .build/scrollback
+.build/compare "$old/.build" --engine > .build/paths.csv
+for run in 1 2 3 4; do
+    printf '%s,' "$run"
+    .build/compare .build --pty
+done
+```
+
 ### Finding words in build and test logs
 
-[Four alternating pairs](Benchmarks/letters.csv) compare the current build (`universal`) with [65d434c](https://github.com/JudeMurphy/JTerm/commit/65d434c) (`previous`). Both builds use the same [benchmark driver](Benchmarks/Scrollback.m), compiler settings and inputs. Each process loads 5,120 rows into a 104 × 29 terminal with 4,096 saved lines. Search times exclude generating the log, painting the screen and sending keystrokes. The driver verifies the selected text after each timed search.
+[Four alternating pairs](Benchmarks/letters.csv) compare 654d927 (`universal`) with [65d434c](https://github.com/JudeMurphy/JTerm/commit/65d434c) (`previous`). Both builds used the same benchmark driver, compiler settings and inputs. Each process loads 5,120 rows into a 104 × 29 terminal with 4,096 saved lines. Search times exclude generating the log, painting the screen and sending keystrokes. The driver verifies the selected text after each timed search.
 
-| In-process median | 65d434c | Current | Speedup |
+| In-process median | 65d434c | 654d927 | Speedup |
 | --- | ---: | ---: | ---: |
 | Find `error` in an ASCII build log | 82.00 µs | 80.05 µs | 1.02× |
 | Find `error` with near matches on every build line | 2,225.60 µs | 462.80 µs | 4.81× |
@@ -23,15 +67,17 @@ The first history read after Find was slower. Search now skips rows it can rule 
 
 `--build` lists numbered `core_utils` packages. `--progress` uses `profiles` packages, so every name contains both `ro` and all the letters in `error`. `--status` uses a colored `PASS` label, a check mark and Japanese path text. Each mode adds one final `ERROR` and searches from the oldest saved row. The multilingual test and the near matches exercise different filters. Foundation confirms all successful searches.
 
-[Four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. The README compares these measurements with [earlier runs of other terminals](Benchmarks/earlier-terminals.csv) on this same Mac. This comparison covers terminal input and cursor response. It does not exercise Find.
+[Four PTY sessions](Benchmarks/pty-letters.csv) ran separately on 654d927.
 
-### Current search checks
+### Search checks on 654d927
 
 The GUI tests compare the Rust filters with Foundation’s case-insensitive search, canonical decomposition and case folding. For each scalar in the ranges handled by the new filter, every possible ASCII letter in its normalized forms must remain eligible. Cases include sharp s, long s, ligatures, Kelvin signs, composed accents, combining marks, color changes and malformed UTF-8. Other tests place matches differing only in case at every offset that fits in an 81-byte row, for lengths 3 through 32. The GUI checks that Find passes a near match, selects two real hits in order and wraps to the first.
 
 On the M4, `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed. Both Rust sources passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Packaging and code signatures passed for both architectures. Intel execution and older versions of Foundation remain unverified.
 
-### Reproduce the current measurements
+### Reproduce the earlier word searches
+
+Start from 654d927 for the earlier benchmark and its driver.
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare

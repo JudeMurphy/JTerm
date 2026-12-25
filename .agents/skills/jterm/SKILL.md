@@ -11,6 +11,7 @@ Use a trusted JTerm.app on a Mac with a graphical session. This skill grants no 
 | --- | --- |
 | Show a live session to the user | Open JTerm. A new window (⌘N) or tab (⌘T) has its own shell. A split (⌘D) shows two views of one shell with independent scroll positions. |
 | Locate an error in the current session | Press ⌘F, enter literal text such as `error` or a marker like `❌`, then press Return. Use ⌘G for the next match and ⇧⌘G for the previous one. Find ignores case and searches one display row at a time. |
+| Revisit a path in visible command output | Search for a distinctive path such as `src/lib.rs`. Color changes inside the path are fine. For a wrapped path, look for the filename and check the surrounding rows. Confirm the exact case and directory in the checkout before editing. |
 | Run a script or verify a command result | Use JBash or the required interpreter in the command runner for exact bytes, stderr and exit status. |
 | Search a repository or saved log | Use the project's search tools or JUtils for supported reads. A wrapped line may span multiple terminal rows, and older output can leave scrollback. |
 

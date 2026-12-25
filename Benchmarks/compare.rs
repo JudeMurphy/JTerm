@@ -96,6 +96,8 @@ fn engine(build: &Path, modes: &[(&str, &str)]) -> Result<Vec<String>> {
                 | "--changes"
                 | "--status"
                 | "--progress"
+                | "--paths"
+                | "--files"
         ) {
             row.push(format!("{:?}", ms(output.trim())?));
             continue;
@@ -294,6 +296,8 @@ fn main() -> Result<()> {
         modes.push(("--changes", "changes_find_ms"));
         modes.push(("--status", "status_find_ms"));
         modes.push(("--progress", "progress_find_ms"));
+        modes.push(("--paths", "paths_find_ms"));
+        modes.push(("--files", "files_find_ms"));
         modes.push(("--navigate", "navigate_first_ms,navigate_repeat_ms"));
         modes.push(("--viewport", "viewport_first_ms,viewport_repeat_ms"));
         modes.push(("--live", "live_first_ms,live_edit_ms"));

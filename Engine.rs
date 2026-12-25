@@ -193,18 +193,24 @@ fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
 /// Probe a query pair before constructing a full mask. Spaces can arise from padding.
 ///
 /// # Safety
-/// data spans len readable bytes.
+/// data spans len readable bytes. For a nonzero goal, masks points to
+/// the table initialized by the same literal_pattern call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn search_candidate(
+pub unsafe extern "C" fn search_row(
     data: *const u8,
     len: usize,
     first: u8,
     second: u8,
     required: u64,
+    masks: *const [u64; 128],
+    goal: u64,
 ) -> bool {
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
     if !possible_pair(bytes, first, second) {
         return false;
+    }
+    if goal != 0 {
+        return literal_candidate(bytes, unsafe { &*masks }, goal, required);
     }
     let seen = ascii_mask(bytes);
     if seen != u64::MAX {
@@ -235,26 +241,60 @@ fn unicode_letters(bytes: &[u8], required: u64) -> bool {
     seen & required == required
 }
 
-/// Reject false hits only for short unstyled ASCII strings. Controls,
-/// non-ASCII text and queries that could match padding stay with Foundation.
+/// Build a Shift-And mask once for each search. Each set bit marks a
+/// position where the corresponding byte can appear in the query.
+/// A zero result leaves the complete comparison to Foundation.
 ///
 /// # Safety
-/// Both buffers span their respective readable byte lengths.
+/// query spans size readable bytes. masks points to 128 disjoint writable words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn plain_candidate(
-    data: *const u8,
-    len: usize,
+pub unsafe extern "C" fn literal_pattern(
     query: *const u8,
     size: usize,
-) -> bool {
-    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    masks: *mut [u64; 128],
+) -> u64 {
     let needle = unsafe { core::slice::from_raw_parts(query, size) };
-    !(3..=32).contains(&size)
-        || ascii(bytes) < len
-        || !needle.iter().all(u8::is_ascii_graphic)
-        || bytes
-            .windows(size)
-            .any(|part| part.eq_ignore_ascii_case(needle))
+    if !(3..=64).contains(&size) || !needle.iter().all(u8::is_ascii_graphic) {
+        return 0;
+    }
+    let masks = unsafe {
+        masks.write([0; 128]);
+        &mut *masks
+    };
+    for (i, &b) in needle.iter().enumerate() {
+        masks[b.to_ascii_lowercase() as usize] |= 1 << i;
+        masks[b.to_ascii_uppercase() as usize] |= 1 << i;
+    }
+    1 << (size - 1)
+}
+
+/// Stream a saved ASCII line across color boundaries. Each bit tracks a
+/// matching prefix ending at this byte, so repeated prefixes can overlap.
+/// Concealed cells become spaces and cannot contribute to a graphic query.
+/// Extra candidates are harmless because Foundation confirms the visible text.
+fn literal_candidate(line: &[u8], masks: &[u64; 128], goal: u64, required: u64) -> bool {
+    let mut bytes = line.iter();
+    let mut state = 0;
+    while let Some(&b) = bytes.next() {
+        match b {
+            32..=126 => {
+                state = ((state << 1) | 1) & masks[b as usize];
+                if state & goal != 0 {
+                    return true;
+                }
+            }
+            27 if bytes.next() == Some(&b'[') => loop {
+                match bytes.next() {
+                    Some(b'0'..=b'9' | b';') => (),
+                    Some(b'm') => break,
+                    _ => return true,
+                }
+            },
+            128..=255 => return unicode_letters(line, required),
+            _ => return true,
+        }
+    }
+    false
 }
 
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.

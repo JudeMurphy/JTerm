@@ -13,6 +13,10 @@ static void tick(double seconds) {
     }
 }
 
+static bool search_candidate(const void *row, size_t len, uint8_t a, uint8_t b, uint64_t required) {
+    return search_row(row,len,a,b,required,NULL,0);
+}
+
 static void checkUnicodeFilter(void) {
     NSMutableString *ascii = [NSMutableString stringWithString:@"ffi ss fl"];
     NSMutableCharacterSet *exact = [NSMutableCharacterSet new];
@@ -99,10 +103,16 @@ static void checkUnicodeFilter(void) {
     }
 }
 
+static bool plain_candidate(const void *row, size_t len, const void *query, size_t size) {
+    uint64_t masks[128];
+    uint64_t goal = literal_pattern(query,size,&masks);
+    return !goal || search_row(row,len,0,0,0,&masks,goal);
+}
+
 static void checkSearchMask(void) {
     uint64_t error = search_mask("error",5);
-    for (int width=3; width<=32; width++) {
-        char needle[32];
+    for (int width=3; width<=64; width++) {
+        char needle[64];
         memset(needle,'Q',width);
         for (int i=0; i+width<=81; i++) {
             char row[81];
@@ -117,9 +127,25 @@ static void checkSearchMask(void) {
     }
     assert(plain_candidate("yes",3,"yes   ",6));
     assert(plain_candidate("A",1,"A",1));
-    assert(plain_candidate("x",1,"123456789012345678901234567890123",33));
+    assert(plain_candidate("x",1,"12345678901234567890123456789012345678901234567890123456789012345",65));
     assert(plain_candidate("K",3,"kelvin",6));
     assert(!plain_candidate("profiles",8,"error",5));
+    for (NSString *query in @[@"src/lib.rs", @"overlap", @"aabaaa", @"[a-z].file",
+                            [@"x" stringByPaddingToLength:64 withString:@"yz" startingAtIndex:0]]) {
+        NSUInteger n = query.length, key = (n-1)/2;
+        const char *q = query.UTF8String;
+        uint64_t masks[128], goal = literal_pattern(q,n,&masks);
+        assert(goal==(UINT64_C(1)<<(n-1)));
+        for (NSUInteger i=0; i<=n; i++) {
+            NSString *row = [NSString stringWithFormat:@"aaa%@\033[38;2;89;0;32m%@\033[0m:17",
+                               [query substringToIndex:i], [query.uppercaseString substringFromIndex:i]];
+            assert(search_row(row.UTF8String,strlen(row.UTF8String),q[key],q[key+1],search_mask(q,n),&masks,goal));
+        }
+    }
+    for (NSString *row in @[@"\033[35mcrates/a/src/lib_test.rs\033[0m", @"src/li\033[31mB.c\033[m"])
+        assert(!plain_candidate(row.UTF8String,strlen(row.UTF8String),"src/lib.rs",10));
+    for (NSString *row in @[@"src/\033[", @"src/\033[2J", @"\033[8msrc/lib.rs\033[0m"])
+        assert(plain_candidate(row.UTF8String,strlen(row.UTF8String),"src/lib.rs",10));
     for (NSString *s in @[@"✅ PASS 日本語", @"café Δοκιμή →", @"成功", @"테스트"])
         assert(!search_candidate(s.UTF8String,strlen(s.UTF8String),'r','o',error));
     for (NSString *s in @[@"✅ eRRor", @"eRR\033[31moR", @"ERR\u0301OR", @"☃ ERROR"])
@@ -291,6 +317,9 @@ static void runChecks(App *app) {
             else if (i==72) [log appendString:@"Compiling profiles_1111 v0.12.3\r\n"];
             else if (i==73) [log appendString:@"日本語 build eRrOr\r\n"];
             else if (i==74) [log appendString:@"final ERROR\r\n"];
+            else if (i==75) [log appendString:@"\033[35msrc/lib_test.rs\033[0m\r\n"];
+            else if (i==76) [log appendString:@"\033[8msrc/lib.rs\033[0m hidden\r\n"];
+            else if (i==77) [log appendString:@"crates/main/src/li\033[35mb.RS\033[0m:32\r\n"];
             else [log appendFormat:@"log row %d\r\n",i];
         }
         NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -335,6 +364,11 @@ static void runChecks(App *app) {
             match = [[view valueForKey:@"selection"] rangeValue];
             assert([[view textInRange:match] isEqual:expected]);
         }
+        [view setValue:@"src/lib.rs" forKey:@"query"];
+        [view followPrompt];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"src/lib.RS"]);
         checkUnicodeFilter();
         checkSearchMask();
         checkCombiningRows();
