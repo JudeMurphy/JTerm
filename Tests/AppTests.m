@@ -20,7 +20,8 @@ static void runChecks(App *app) {
     NSWindow *parent = NSApp.orderedWindows.firstObject;
     TerminalView *view = (TerminalView *)parent.contentView;
     assert(view.session);
-    assert([parent.title isEqual:@"JTerm  —  zsh"]);
+    NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+    assert(([parent.title isEqual:[NSString stringWithFormat:@"JTerm v%@",version]]));
     [view.session send:@"printf 'M4-%s\\n' CHECK\r"];
     tick(.2);
     assert([view.history containsString:@"M4-CHECK"]);
@@ -66,9 +67,11 @@ static void runChecks(App *app) {
     [view toggleSplit:nil];
     tick(.12);
     assert(view.isSplit && view.session.terminal->rows<20);
-    NSWindow *tab = [app openWindow:parent state:@{@"path":view.session.directory}];
+    NSWindow *tab = [app openWindow:parent state:@{@"path":view.session.directory,@"title":@"JTerm  —  zsh"}];
     tick(.2);
     assert(parent.shellTabs.count==2);
+    assert([tab.title isEqual:parent.title]);
+    tab.title = @"Project";
     NSArray *layout = [app layoutWithText:NO];
     assert(layout.count==1 && [layout[0][@"tabs"] count]==2);
     assert(!layout[0][@"tabs"][0][@"text"]);
@@ -79,6 +82,8 @@ static void runChecks(App *app) {
     tick(.2);
     NSWindow *restored = NSApp.orderedWindows.firstObject;
     assert(restored != parent && restored.shellTabs.count==2);
+    assert([restored.shellTabs.firstObject.window.title isEqual:parent.title]);
+    assert([restored.shellTabs.lastObject.window.title isEqual:@"Project"]);
     assert(restored.shellTabs.firstObject.isSplit);
     assert([restored.shellTabs.firstObject.session.directory isEqual:@"/private/tmp"]);
     for (NSWindow *w in restored.tabbedWindows.copy) [w close];

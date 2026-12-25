@@ -608,6 +608,11 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     NSMenu *_groups;
 }
 
+static NSString *defaultWindowTitle(void) {
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    return [@"JTerm v" stringByAppendingString:version];
+}
+
 static NSMenu *submenu(NSString *title) {
     NSMenuItem *item = [NSApp.mainMenu addItemWithTitle:title action:nil keyEquivalent:@""];
     item.submenu = [[NSMenu alloc] initWithTitle:title];
@@ -762,9 +767,10 @@ static NSMenu *submenu(NSString *title) {
             if (![_windows containsObject:tab]) continue;
             [seen addObject:tab];
             TerminalView *view = (TerminalView *)tab.contentView;
-            NSMutableDictionary *entry = [@{@"path":view.session.directory,@"title":tab.title,
+            NSMutableDictionary *entry = [@{@"path":view.session.directory,
                 @"profile":view.profile[@"name"],@"size":view.profile[@"size"],@"split":@(view.isSplit),
                 @"active":@(tab == (window.tabGroup.selectedWindow ?: window))} mutableCopy];
+            if (![tab.title isEqual:defaultWindowTitle()]) entry[@"title"] = tab.title;
             if (includeText && !view.session.terminal->alternate) {
                 @autoreleasepool {
                     NSString *text = view.history;
@@ -873,7 +879,8 @@ static NSMenu *submenu(NSString *title) {
         backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     NSString *title = state[@"title"];
-    window.title = !title || [title isEqual:@"M4Term  —  zsh"] ? @"JTerm  —  zsh" : title;
+    window.title = !title || [title isEqual:@"M4Term  —  zsh"] || [title isEqual:@"JTerm  —  zsh"]
+        ? defaultWindowTitle() : title;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     window.backgroundColor = [NSColor colorWithSRGBRed:17/255. green:21/255. blue:28/255. alpha:1];
