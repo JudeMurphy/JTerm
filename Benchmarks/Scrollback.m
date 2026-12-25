@@ -12,10 +12,14 @@
     BOOL rgb = !strcmp(mode,"--rgb");
     BOOL styled = !strcmp(mode,"--styled");
     BOOL emoji = !strcmp(mode,"--emoji");
+    BOOL decomposed = !strcmp(mode,"--decomposed");
+    BOOL live = !strcmp(mode,"--live");
+    BOOL viewport = live || !strcmp(mode,"--viewport");
+    BOOL section = !strcmp(mode,"--section");
     BOOL build = !strcmp(mode,"--build");
     BOOL marker = !strcmp(mode,"--marker");
     BOOL navigate = !strcmp(mode,"--navigate");
-    BOOL selection = wide || rgb || styled || emoji || !strcmp(mode,"--selection");
+    BOOL selection = wide || rgb || styled || emoji || decomposed || !strcmp(mode,"--selection");
     BOOL find = build || marker || !strcmp(mode,"--search");
     BOOL colored = selection || find || !strcmp(mode,"--color");
     static Terminal term;
@@ -24,6 +28,7 @@
     const char *prefix[] = {"log message", "\033[1;32mPASS\033[0m test", "café 日本語 Δοκιμή → "};
     if (rgb || styled) prefix[1] = "\033[38;2;128;80;28mPASS\033[0m\033[48;5;18m test\033[0m";
     if (emoji) prefix[1] = "🟢 \033[32mPASS\033[0m 🧪 ";
+    if (decomposed) prefix[1] = "\033[32mPASS\033[0m cafe\u0301/re\u0301sume\u0301.txt";
     int stride = styled ? 128 : 64;
     char block[128*256];
     uint64_t feed = 0;
@@ -61,6 +66,27 @@
     }
     terminalFeed(_t,"NeeDle",6);
     assert(_t->history==HistoryLimit);
+    if (viewport || section) {
+        // Select across the last 1,024 saved lines, cutting both end rows.
+        NSRange range = section ? NSMakeRange((HistoryLimit-1024)*104+6,1023*104+10)
+                                : NSMakeRange(HistoryLimit*104,29*104);
+        NSString *expected = nil;
+        for (int i=0; i<=10; i++) @autoreleasepool {
+            if (live && i) terminalFeed(_t,"!",1);
+            int reads = i && !live ? 32 : 1;
+            NSString *text = nil;
+            uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            for (int j=0; j<reads; j++)
+                text = section ? [self textInRange:range] : [self accessibilityValue];
+            uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+            if (!i || live) expected = [self textInRange:range cacheRows:NO];
+            assert(text.length && [text isEqual:expected]);
+            if (viewport) assert([text hasSuffix:live && i ? @"!" : @"NeeDle"]);
+            printf("%.6f\n",elapsed*1e-6/reads);
+        }
+        terminalFree(_t);
+        return;
+    }
     if (navigate) {
         _query = @"failed";
         // Walk eight retained failures, then revisit all eight in reverse.
@@ -94,10 +120,12 @@
         for (int i=20*256-HistoryLimit-28; i<20*256; i++) {
             char fill[128] = {0};
             memset(fill,'A'+(i%256)%26,stride-2-7-strlen(prefix[1]));
-            [expected appendFormat:emoji ? @"%05d 🟢 PASS 🧪  %s\n" : @"%05d PASS test %s\n",i,fill];
+            NSString *format = emoji ? @"%05d 🟢 PASS 🧪  %s\n" :
+                decomposed ? @"%05d PASS cafe\u0301/re\u0301sume\u0301.txt %s\n" : @"%05d PASS test %s\n";
+            [expected appendFormat:format,i,fill];
         }
         [expected appendString:@"NeeDle"];
-        assert([text isEqual:expected]);
+        assert(text.length==expected.length && [text isEqual:expected]);
         if (wide || rgb || styled) printf("%.4f\n",feed*1e-6);
         printf("%.4f\n",elapsed*1e-6);
         if (selection) {

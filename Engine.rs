@@ -318,7 +318,7 @@ pub unsafe extern "C" fn plain_row(
     loop {
         let rest = chars.as_str();
         let run = ascii(rest.as_bytes());
-        if run > cols - width {
+        if run > cols - width || run > cols - n {
             return 0;
         }
         for (slot, byte) in text[n..n + run].iter_mut().zip(rest.bytes()) {
@@ -349,16 +349,27 @@ pub unsafe extern "C" fn plain_row(
             '\u{a0}'..='\u{fffd}' | '\u{10000}'.. => {
                 let cp = c as u32;
                 if unsafe { vterm_unicode_is_combining(cp) } != 0 {
-                    return 0;
-                }
-                match unsafe { vterm_unicode_width(cp) } {
-                    w @ 1..=2 if c.len_utf16() <= w as usize => w as usize,
-                    _ => return 0,
+                    // One zero-width mark directly after ASCII, as in decomposed
+                    // file names. Replay clusters, split styles and padded searches.
+                    if pad
+                        || run == 0
+                        || width == cols
+                        || cp == 0xfeff
+                        || unsafe { vterm_unicode_width(cp) } != 0
+                    {
+                        return 0;
+                    }
+                    0
+                } else {
+                    match unsafe { vterm_unicode_width(cp) } {
+                        w @ 1..=2 if c.len_utf16() <= w as usize => w as usize,
+                        _ => return 0,
+                    }
                 }
             }
             _ => return 0,
         };
-        if width > cols {
+        if width > cols || c.len_utf16() > cols - n {
             return 0;
         }
         for &unit in c.encode_utf16(&mut [0; 2]).iter() {

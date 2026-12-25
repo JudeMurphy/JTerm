@@ -2,6 +2,7 @@
 #import "../App.m"
 #undef main
 #include <assert.h>
+#include "vterm_internal.h"
 
 static void tick(double seconds) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -37,6 +38,41 @@ static void checkUnicodeFilter(void) {
         sample[i]=(char)0x80;
         assert(!ascii_row(sample,65));
     }
+}
+
+static void checkCombiningRows(void) {
+    Terminal t;
+    terminalInit(&t,2,12);
+    unichar direct[12], replay[12*2*VTERM_MAX_CHARS_PER_CELL];
+    int count = 0;
+    for (uint32_t cp=0xa0; cp<=0x10ffff; cp++) {
+        if (!vterm_unicode_is_combining(cp)) continue;
+        unichar units[2] = {cp};
+        if (cp>0xffff) CFStringGetSurrogatePairForLongCharacter(cp,units);
+        NSString *mark = [NSString stringWithCharacters:units length:cp>0xffff ? 2 : 1];
+        char line[16];
+        int len = snprintf(line,sizeof line,"a%sz",mark.UTF8String);
+        size_t n = plain_row(line,len,direct,12,false);
+        if (!n) continue;
+        terminalFeed(&t,"\r\033[2K",5);
+        terminalFeed(&t,line,len);
+        assert(cellText(&t,0,0,12,replay,NULL,false)==n);
+        assert(!memcmp(direct,replay,n*sizeof *direct));
+        direct[n-1] = 0xbeef;
+        assert(!plain_row(line,len,direct,n-1,false) && direct[n-1]==0xbeef);
+        count++;
+    }
+    assert(count>100);
+    terminalFree(&t);
+}
+
+static void checkViewport(TerminalView *view, NSString *marker) {
+    Terminal *t = view.session.terminal;
+    NSRange range = NSMakeRange((HistoryLimit-view.offset)*t->cols,t->rows*t->cols);
+    NSString *text = view.accessibilityValue;
+    assert([text isEqual:[view textInRange:range cacheRows:NO]]);
+    assert(text==view.accessibilityValue);
+    if (marker) assert([text containsString:marker]);
 }
 
 static void checkSnap(TerminalView *view, NSUInteger column) {
@@ -189,6 +225,7 @@ static void runChecks(App *app) {
             }
         }
         checkUnicodeFilter();
+        checkCombiningRows();
         [view followPrompt];
         // Search again after a full turn of the history ring. Previously negative
         // rows must be searchable as soon as their contents change.
@@ -201,6 +238,7 @@ static void runChecks(App *app) {
             else if (j%5==0) [log appendString:@"\033[1;32mPASS\033[0m test\r\n"];
             else if (j%7==0) [log appendString:@"café 日本語 Δοκιμή →\r\n"];
             else if (j%11==0) [log appendString:@"e\u0301\033[8mhidden\033[0m😀\r\n"];
+            else if (j%13==0) [log appendString:@"\033[32mPASS\033[0m cafe\u0301/re\u0301sume\u0301.txt\r\n"];
             else [log appendString:@"new row\r\n"];
         }
         bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -214,7 +252,16 @@ static void runChecks(App *app) {
         [view followPrompt];
         terminalFeed(t,"\rvisibleA",9);
         assert([view.history containsString:@"visibleA"]);
+        checkViewport(view,@"visibleA");
+        NSString *before = view.accessibilityValue;
+        view.offset = 3;
+        checkViewport(view,nil);
+        assert(![before isEqual:view.accessibilityValue]);
+        view.offset = 0;
+        checkViewport(view,@"visibleA");
         terminalFeed(t,"\rvisibleB",9);
+        checkViewport(view,@"visibleB");
+        assert(![before containsString:@"visibleB"]);
         assert([view.history containsString:@"visibleB"] && ![view.history containsString:@"visibleA"]);
         [view setValue:@"visibleB" forKey:@"query"];
         for (int i=0; i<2; i++) {
@@ -237,7 +284,12 @@ static void runChecks(App *app) {
         terminalFeed(t,"edited",6);
         assert([[view textInRange:all] containsString:@"edited"]);
         NSRange partial = NSMakeRange(all.location+3,all.length-5);
-        assert([[view textInRange:partial] isEqual:[view textInRange:partial cacheRows:NO]]);
+        NSString *selected = [view textInRange:partial];
+        assert(selected==[view textInRange:partial]);
+        assert([selected isEqual:[view textInRange:partial cacheRows:NO]]);
+        NSRange shifted = NSMakeRange(partial.location+1,partial.length);
+        assert([[view textInRange:shifted] isEqual:[view textInRange:shifted cacheRows:NO]]);
+        assert([[view textInRange:partial] isEqual:selected]);
         terminalFeed(t,"\033[?1049hALT",11);
         assert([view.history containsString:@"ALT"] && ![view.history containsString:@"visibleB"]);
         terminalFeed(t,"\033[?1049l",8);
@@ -249,16 +301,26 @@ static void runChecks(App *app) {
         for (int row=-t->history; row<0; row++) {
             Line *line = terminalHistoryLine(t,row);
             if (!line->encoded) continue;
+            size_t trimmed = plain_row(line->cells,line->encoded,direct,cols,false);
+            if (trimmed) {
+                NSUInteger actual = cellText(t,row,0,cols,replay,map,false);
+                assert(actual==trimmed && !memcmp(direct,replay,trimmed*sizeof *direct));
+            }
             size_t n = plain_row(line->cells,line->encoded,direct,cols,true);
             if (!n) continue;
             assert(cellText(t,row,0,cols,replay,map,true)==n);
             assert(!memcmp(direct,replay,n*sizeof *direct));
-            size_t trimmed = plain_row(line->cells,line->encoded,direct,cols,false);
-            assert(trimmed<=n && !memcmp(direct,replay,trimmed*sizeof *direct));
+            assert(trimmed<=n);
             for (size_t i=trimmed; i<n; i++) assert(replay[i]==' ');
             compared++;
         }
         assert(compared>100);
+        const char accent[] = "cafe\u0301";
+        assert(plain_row(accent,sizeof accent-1,direct,5,false)==5 && direct[4]==0x301);
+        assert(!plain_row(accent,sizeof accent-1,direct,4,false));
+        assert(!plain_row(accent,sizeof accent-1,direct,cols,true));
+        for (NSString *s in @[@"\u0301", @"a\u0301\u0308", @"a\033[0m\u0301", @"a\u0301\033[8mhidden"])
+            assert(!plain_row(s.UTF8String,strlen(s.UTF8String),direct,cols,false));
         const char colored[] = "\033[1;32mPASS\033[0m test";
         assert(plain_row(colored,sizeof colored-1,direct,cols,true)==cols);
         uint64_t mask = search_mask(colored,sizeof colored-1);
@@ -329,20 +391,26 @@ static void runChecks(App *app) {
         assert([snapshot isEqual:other] && other==mirror.history);
         checkSnap(view,0);
         checkSnap(mirror,0);
+        checkViewport(view,@"SnapA");
+        checkViewport(mirror,@"SnapA");
         terminalFeed(t,"\r---SnapB",9);
         checkSnap(view,3);
         checkSnap(mirror,3);
+        checkViewport(view,@"SnapB");
+        checkViewport(mirror,@"SnapB");
         assert([snapshot containsString:@"SnapA"] && ![snapshot containsString:@"SnapB"]);
         assert([view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
         terminalFeed(t,"\033[?1049h\rALT--SnapC",19);
         checkSnap(view,5);
         checkSnap(mirror,5);
+        checkViewport(mirror,@"SnapC");
         assert(![mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
         terminalFeed(t,"\033[?1049l",8);
         checkSnap(view,3);
         checkSnap(mirror,3);
         assert([mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
         terminalReset(t);
+        checkViewport(view,nil);
         assert(![view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
         assert(![[view valueForKey:@"stepCount"] unsignedIntValue]);
         assert(![[mirror valueForKey:@"stepCount"] unsignedIntValue]);
@@ -420,8 +488,12 @@ static void runChecks(App *app) {
         NSString *row = [@"X" stringByPaddingToLength:300 withString:@"X" startingAtIndex:0];
         for (int i=0; i<2200; i++) [wide appendFormat:@"%@\r\n",row];
         terminalFeed(t,wide.UTF8String,wide.length);
+        NSRange large = NSMakeRange(view.allRows.location,1800*320);
+        assert([view textInRange:large].length>HistoryTextLimit/2);
+        assert([view valueForKey:@"rangeText"]);
         assert(view.history.length>HistoryTextLimit/2);
         assert([view valueForKey:@"historyText"] && ![view valueForKey:@"historySnapshot"]);
+        assert(![view valueForKey:@"rangeText"]);
         terminalResize(t,t->rows,cols);
         terminalClear(t);
         fprintf(stderr,"Concealment, Unicode columns, wrapped Find and split-view history refresh passed\n");

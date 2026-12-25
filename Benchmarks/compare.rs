@@ -90,7 +90,7 @@ fn engine(build: &Path, modes: &[(&str, &str)]) -> Result<Vec<String>> {
             row.push(format!("{:?}", ms(output.trim())?));
             continue;
         }
-        if !matches!(mode, "--selection" | "--emoji" | "--navigate") {
+        if matches!(mode, "--rgb" | "--styled" | "--wide" | "--ultrawide") {
             row.push(format!("{:?}", times.next().ok_or("missing feed time")??));
         }
         row.extend(measurements(&mut times.collect::<Result<Vec<_>>>()?)?);
@@ -281,6 +281,10 @@ fn main() -> Result<()> {
         modes.push(("--emoji", "emoji_first_ms,emoji_repeat_ms"));
         modes.push(("--marker", "marker_find_ms"));
         modes.push(("--navigate", "navigate_first_ms,navigate_repeat_ms"));
+        modes.push(("--viewport", "viewport_first_ms,viewport_repeat_ms"));
+        modes.push(("--live", "live_first_ms,live_edit_ms"));
+        modes.push(("--section", "section_first_ms,section_repeat_ms"));
+        modes.push(("--decomposed", "decomposed_first_ms,decomposed_edit_ms"));
     }
     print!("pair,build,parser_ms,first_find_ms,repeat_find_ms,first_history_ms,repeat_history_ms");
     for (_, labels) in &modes {

@@ -48,7 +48,8 @@ static VTermModifier modifiers(NSEvent *e) {
     NSString *_marked, *_query, *_searched;
     int _searchCols;
     uint64_t _searchID, _historyRevision, _screenRevision;
-    NSString *_historyText, *_historySnapshot;
+    NSString *_historyText, *_historySnapshot, *_rangeText;
+    NSRange _textRange;
     BOOL _historyMiss;
     FindStep _steps[FindStepLimit];
     unsigned _stepCount, _stepHead;
@@ -401,12 +402,22 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 }
 
 - (NSString *)textInRange:(NSRange)range {
+    [self syncHistory];
+    if (_rangeText && NSEqualRanges(_textRange,range)) return _rangeText;
     if (NSEqualRanges(range,self.allRows)) return self.history;
-    return [self textInRange:range cacheRows:YES];
+    if (range.length<=_t->cols) return [self textInRange:range cacheRows:YES];
+    NSUInteger budget = HistoryTextLimit-_historyText.length-_historySnapshot.length;
+    // Adjacent viewports can share rows. A larger selection can keep one joined copy.
+    BOOL cacheRows = range.length<=_t->rows*_t->cols || range.length>budget;
+    NSString *text = [self textInRange:range cacheRows:cacheRows];
+    if (text.length>budget) return text;
+    _textRange = range;
+    _rangeText = text.copy;
+    return _rangeText;
 }
 
 - (NSString *)textInRange:(NSRange)range cacheRows:(BOOL)cache {
-    NSMutableString *text = [NSMutableString string];
+    NSMutableString *text = nil;
     NSUInteger rowCapacity = VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1, used = 0;
     unichar buffer[MAX(4096,rowCapacity)];
     for (NSUInteger i=range.location; i<NSMaxRange(range); ) {
@@ -423,11 +434,13 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         }
         used += n;
         if (used+rowCapacity > sizeof buffer/sizeof *buffer || i == NSMaxRange(range)) {
+            if (!text && i == NSMaxRange(range)) return [NSString stringWithCharacters:buffer length:used];
+            if (!text) text = [NSMutableString string];
             CFStringAppendCharacters((__bridge CFMutableStringRef)text,buffer,used);
             used = 0;
         }
     }
-    return text;
+    return text ?: @"";
 }
 - (void)copy:(id)sender {
     if (!_selection.length) return;
@@ -477,6 +490,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     if (_screenRevision == _t->screenRevision && _historyRevision == _t->historyRevision) return;
     _screenRevision = _t->screenRevision;
     _historySnapshot = nil;
+    _rangeText = nil;
     _stepCount = _stepHead = 0;
     if (_historyRevision == _t->historyRevision) return;
     _historyRevision = _t->historyRevision;
@@ -609,10 +623,10 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
         text = [prefix stringByAppendingString:[join stringByAppendingString:text]];
     }
-    // Keep both strings within the existing per-view budget.
-    if (_historyText.length+text.length > HistoryTextLimit) return text;
-    _historySnapshot = text.copy;
-    return _historySnapshot;
+    // Prioritize a full history read over a partial range within the shared budget.
+    if (_historyText.length+text.length <= HistoryTextLimit) _historySnapshot = text.copy;
+    if (_historyText.length+_historySnapshot.length+_rangeText.length > HistoryTextLimit) _rangeText = nil;
+    return _historySnapshot ?: text;
 }
 
 - (void)findText:(NSMenuItem *)sender {
