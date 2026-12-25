@@ -204,7 +204,9 @@ done
 
 Use four fresh sessions in total. [Throughput](Throughput.c) saves a uniquely named CSV in `.build/`. For each session, sum `elapsed_ms` for rows with `bytes > 0` and `run > 0` to exclude warm-ups. Divide 24.5 MiB by the median session total in seconds for throughput.
 
-The [parser](Benchmarks/Parser.c) prints its total in milliseconds. The [scrollback test](Benchmarks/Scrollback.m) reports Find and history times in milliseconds. The RGB, styled and wide modes print parsing time, then the first read and ten repeat reads. The [benchmark driver](Benchmarks/compare.py) shows how to summarize each run.
+The [parser](Benchmarks/Parser.c) prints its total in milliseconds. The [scrollback test](Benchmarks/Scrollback.m) reports Find and history times in milliseconds. The RGB, styled and wide modes print parsing time, then the first read and ten repeat reads.
+
+For an automated PTY run, use `make all .build/throughput .build/compare` followed by `.build/compare .build --pty`. The [Rust driver](Benchmarks/compare.rs) opens a temporary copy of JTerm with isolated shell startup files. Its CSV row contains total burst time, median cursor reply, p95 cursor reply, CPU time (all in milliseconds) and peak footprint in bytes. Missing process statistics stay blank.
 
 When refreshing results, replace the headline, chart and tables together. Show only the final measurements for the current JTerm build.
 
@@ -213,7 +215,7 @@ When refreshing results, replace the headline, chart and tables together. Show o
 | Command | Coverage |
 | --- | --- |
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the existing bundle on packaging failure |
-| `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history and resizing |
+| `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history, resizing and benchmark calculations |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
 | `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |

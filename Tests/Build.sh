@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -R Makefile *.c *.h *.m *.metal Engine.rs rust-toolchain.toml Info.plist JTerm.icns JTerm.sdef vendor Tools Tests "$work/"
+cp -R Makefile *.c *.h *.m *.metal Engine.rs rust-toolchain.toml Info.plist JTerm.icns JTerm.sdef vendor Tools Tests Benchmarks "$work/"
 cd "$work"
 
 # Reproduce the denied output path without changing macOS privacy settings.
@@ -17,7 +17,7 @@ exec /usr/bin/clang "$@"
 SH
 
 targets=(all .build/JTermChecks.app/Contents/MacOS/JTerm)
-make -j4 CC='sh check-output' "${targets[@]}" test .build/throughput
+make -j4 CC='sh check-output' "${targets[@]}" test .build/throughput .build/compare
 printf '\n// Rebuild test\n' >> Grid.metal
 make -j4 -W Grid.metal CC='sh check-output' "${targets[@]}"
 for app in .build/JTerm{,Checks}.app; do

@@ -4,7 +4,7 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-[Eight session measurements](Benchmarks/styles.csv) compare this build with [fb7c84b](https://github.com/JudeMurphy/JTerm/commit/fb7c84b). The [selection tests](Benchmarks/selection.csv), [colored log comparison](Benchmarks/colored.csv), [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [driver](Benchmarks/compare.py) alternates the order of each pair. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
+[Eight session measurements](Benchmarks/styles.csv) compare this build with [fb7c84b](https://github.com/JudeMurphy/JTerm/commit/fb7c84b). The [selection tests](Benchmarks/selection.csv), [colored log comparison](Benchmarks/colored.csv), [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [Rust driver](Benchmarks/compare.rs) preserves the paired run order and CSV columns used for these measurements. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
 
 The in-memory tests launch fresh processes for each measurement. Parser timing is the sum of the three averages over ten repetitions after warming the parser. Find searches 4,096 saved rows followed by the screen for one case-insensitive hit on the last row. Text extraction immediately follows Find. The first extraction can benefit from rows visited by Find. Repeat columns are medians of the next ten calls per process. The README takes the median of the four process results for each build. Cursor columns are the median and p95 of 101 idle round trips within each session.
 
@@ -21,17 +21,17 @@ The CPU column subtracts the terminal process’s cumulative CPU time before the
 Install both Rust targets as described in the [README](README.md#build-and-run).
 
 ```sh
-make -j4 all .build/parser .build/scrollback .build/throughput
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
 old=$(mktemp -d "$PWD/.build/old.XXXXXX")
 git archive fb7c84b | tar -xf - -C "$old"
 cp Benchmarks/Scrollback.m "$old/Benchmarks/"
 make -C "$old" -j4 all .build/parser .build/scrollback
-python3 Benchmarks/compare.py "$old/.build" --color --workflows --styles > .build/comparison.csv
+.build/compare "$old/.build" --color --workflows --styles > .build/comparison.csv
 ```
 
 ### PTY read experiments
 
-We repeated the PTY portion using `terminal()` from the same driver. Each of the four [three-way trials](Benchmarks/pty-repeat.csv) started fresh sessions of fb7c84b (`previous`), this build (`current`) and an experimental reader (`pooled`), in the order shown in the CSV. This follow-up is separate from the main comparison above.
+We repeated the PTY portion separately. To collect a single PTY row, use `.build/compare BUILD_DIR --pty`. Each of the four [three-way trials](Benchmarks/pty-repeat.csv) started fresh sessions of fb7c84b (`previous`), this build (`current`) and an experimental reader (`pooled`), in the order shown in the CSV. This follow-up is separate from the main comparison above.
 
 | Median | fb7c84b | Current | Experimental |
 | --- | ---: | ---: | ---: |
@@ -60,18 +60,22 @@ for n in 0 48; do
     sed "s/++retries <= 24/++retries <= $n/" Session.m > "$dir/$n/Session.m"
     make -C "$dir/$n" -j4 all
 done
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=Benchmarks python3 - "$dir" <<'PY'
-from compare import terminal
-from pathlib import Path
-import csv, sys
-out = csv.writer(sys.stdout)
-out.writerow(["trial", "pair", "retries", "pty_ms", "cursor_ms", "p95_ms", "burst_cpu_ms", "peak_bytes"])
-for trial in (0, 48):
-    for pair in range(4):
-        for n in ([24, trial] if pair % 2 == 0 else [trial, 24]):
-            build = Path(".build") if n == 24 else Path(sys.argv[1], str(n), ".build")
-            out.writerow([trial, pair + 1, n, *terminal(build)])
-PY
+(
+    set -e
+    echo trial,pair,retries,pty_ms,cursor_ms,p95_ms,burst_cpu_ms,peak_bytes
+    for trial in 0 48; do
+        for pair in 1 2 3 4; do
+            set -- 24 "$trial"
+            if [ "$((pair % 2))" = 0 ]; then set -- "$trial" 24; fi
+            for n do
+                build="$dir/$n/.build"
+                if [ "$n" = 24 ]; then build=.build; fi
+                row=$(.build/compare "$build" --pty)
+                printf '%s,%s,%s,%s\n' "$trial" "$pair" "$n" "$row"
+            done
+        done
+    done
+) > "$dir/read-waits.csv"
 ```
 
 ### Checks

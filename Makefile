@@ -63,8 +63,9 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test
+test: .build/test .build/compare-test
 	.build/test
+	.build/compare-test
 
 bench: .build/reference .build/test
 	.build/reference
@@ -88,6 +89,11 @@ sanitize: .build/engine.a
 
 .build/scrollback: Benchmarks/Scrollback.m $(CORE) $(HEADERS) *.m
 	$(CC) $(FLAGS) -fobjc-arc $(CORE) Session.m Profiles.m Renderer.m $< $(FRAMEWORKS) -o $@
+
+.build/compare-test: COMPARE_FLAGS = --test
+.build/compare .build/compare-test: Benchmarks/compare.rs Makefile rust-toolchain.toml
+	mkdir -p .build
+	rustc --edition 2024 -O $(COMPARE_FLAGS) $< -o $@
 
 check-app: $(CHECK_BIN)
 	$<
