@@ -90,8 +90,62 @@ pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
     mask
 }
 
-/// Probe the endpoints eight bytes at a time before constructing a full mask.
-/// High bits force Unicode handling. ASCII spaces can come from cell padding.
+// Adjacent printable characters can only be separated by SGR. Treat escapes
+// after the first byte, all non-ASCII and punctuation collisions as candidates.
+fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
+    if bytes.len() < 17 || first <= b' ' || second <= b' ' {
+        return true;
+    }
+    let last = bytes.len() - 17;
+    let mut i = 0;
+    loop {
+        // SAFETY: both unaligned loads fit the same 17-byte window.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use core::arch::aarch64::*;
+            let p = bytes.as_ptr().add(i);
+            let a = vorrq_u8(vld1q_u8(p), vdupq_n_u8(32));
+            let b = vorrq_u8(vld1q_u8(p.add(1)), vdupq_n_u8(32));
+            let x = vceqq_u8(a, vdupq_n_u8(first | 32));
+            let y = vorrq_u8(
+                vceqq_u8(b, vdupq_n_u8(second | 32)),
+                vceqq_u8(b, vdupq_n_u8(27 | 32)),
+            );
+            if vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vandq_u8(x, y))) >= 128 {
+                return true;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use core::arch::x86_64::*;
+            let p = bytes.as_ptr().add(i);
+            let a = _mm_or_si128(_mm_loadu_si128(p.cast()), _mm_set1_epi8(32));
+            let b = _mm_or_si128(_mm_loadu_si128(p.add(1).cast()), _mm_set1_epi8(32));
+            let x = _mm_cmpeq_epi8(a, _mm_set1_epi8((first | 32) as i8));
+            let y = _mm_or_si128(
+                _mm_cmpeq_epi8(b, _mm_set1_epi8((second | 32) as i8)),
+                _mm_cmpeq_epi8(b, _mm_set1_epi8(27 | 32)),
+            );
+            if _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_and_si128(x, y))) != 0 {
+                return true;
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        if bytes[i..i + 17].windows(2).any(|s| {
+            !s.is_ascii()
+                || (s[0].eq_ignore_ascii_case(&first)
+                    && (s[1] == 27 || s[1].eq_ignore_ascii_case(&second)))
+        }) {
+            return true;
+        }
+        if i == last {
+            return false;
+        }
+        i = (i + 16).min(last);
+    }
+}
+
+/// Probe a query pair before constructing a full mask. Spaces can arise from padding.
 ///
 /// # Safety
 /// data spans len readable bytes.
@@ -100,35 +154,11 @@ pub unsafe extern "C" fn search_candidate(
     data: *const u8,
     len: usize,
     first: u8,
-    last: u8,
+    second: u8,
     required: u64,
 ) -> bool {
-    const HIGH: u64 = 0x8080808080808080;
-    const ONES: u64 = 0x0101010101010101;
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
-    let (words, rest) = bytes.as_chunks::<8>();
-    let mut a = first <= b' ';
-    let mut b = last <= b' ';
-    let has = |word: u64, c: u8| {
-        let diff = (word ^ (ONES * u64::from(c))) & !(ONES * 32);
-        diff.wrapping_sub(ONES) & !diff & HIGH != 0
-    };
-    for word in words {
-        let w = u64::from_ne_bytes(*word);
-        if w & HIGH != 0 {
-            return true;
-        }
-        a |= has(w, first);
-        b |= has(w, last);
-    }
-    for &c in rest {
-        if !c.is_ascii() {
-            return true;
-        }
-        a |= c.eq_ignore_ascii_case(&first);
-        b |= c.eq_ignore_ascii_case(&last);
-    }
-    a && b && unsafe { search_mask(data, len) } & required == required
+    possible_pair(bytes, first, second) && unsafe { search_mask(data, len) } & required == required
 }
 
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
@@ -241,6 +271,7 @@ pub unsafe extern "C" fn plain_row(
     len: usize,
     out: *mut u16,
     cols: usize,
+    pad: bool,
 ) -> usize {
     use core::mem::MaybeUninit;
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
@@ -282,13 +313,13 @@ pub unsafe extern "C" fn plain_row(
                 }
                 continue;
             }
-            '\u{a0}'..='\u{fffd}' => {
+            '\u{a0}'..='\u{fffd}' | '\u{10000}'.. => {
                 let cp = c as u32;
                 if unsafe { vterm_unicode_is_combining(cp) } != 0 {
                     return 0;
                 }
                 match unsafe { vterm_unicode_width(cp) } {
-                    w @ 1..=2 => w as usize,
+                    w @ 1..=2 if c.len_utf16() <= w as usize => w as usize,
                     _ => return 0,
                 }
             }
@@ -297,8 +328,13 @@ pub unsafe extern "C" fn plain_row(
         if width > cols {
             return 0;
         }
-        text[n].write(c as u16);
-        n += 1;
+        for &unit in c.encode_utf16(&mut [0; 2]).iter() {
+            text[n].write(unit);
+            n += 1;
+        }
+    }
+    if !pad {
+        return n;
     }
     let end = n + (cols - width);
     text[n..end].fill(MaybeUninit::new(b' ' as u16));

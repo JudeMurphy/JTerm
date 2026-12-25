@@ -45,7 +45,7 @@ fn measurements(values: &mut [f64]) -> Result<[String; 2]> {
     repeats.sort_unstable_by(f64::total_cmp);
     Ok([
         format!("{first:?}"),
-        rounded((repeats[4] + repeats[5]) / 2.0, 5),
+        rounded((repeats[4] + repeats[5]) / 2.0, 7),
     ])
 }
 
@@ -86,11 +86,11 @@ fn engine(build: &Path, modes: &[(&str, &str)]) -> Result<Vec<String>> {
     for &(mode, _) in modes {
         let output = capture(Command::new(&scroll).arg(mode))?;
         let mut times = output.lines().map(ms);
-        if matches!(mode, "--color" | "--search") {
+        if matches!(mode, "--color" | "--search" | "--build") {
             row.push(format!("{:?}", ms(output.trim())?));
             continue;
         }
-        if mode != "--selection" {
+        if !matches!(mode, "--selection" | "--emoji") {
             row.push(format!("{:?}", times.next().ok_or("missing feed time")??));
         }
         row.extend(measurements(&mut times.collect::<Result<Vec<_>>>()?)?);
@@ -236,18 +236,20 @@ fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let old = args
         .next()
-        .ok_or("usage: compare BUILD [--color] [--workflows] [--styles] | compare BUILD --pty")?;
+        .ok_or("usage: compare BUILD [--color] [--workflows] [--styles] | compare BUILD --pty | compare BUILD --engine")?;
     let old = Path::new(&old);
     let flags = args.collect::<Vec<_>>();
     if flags == ["--pty"] {
         println!("{}", terminal(old)?);
         return Ok(());
     }
-    let mut color = false;
-    let mut workflows = false;
-    let mut styles = false;
+    let engine_only = flags == ["--engine"];
+    let mut color = engine_only;
+    let mut workflows = engine_only;
+    let mut styles = engine_only;
     for flag in flags {
         match flag.to_str() {
+            Some("--engine") if engine_only => (),
             Some("--color") => color = true,
             Some("--workflows") => workflows = true,
             Some("--styles") => styles = true,
@@ -274,16 +276,26 @@ fn main() -> Result<()> {
             "ultrawide_feed_ms,ultrawide_first_ms,ultrawide_repeat_ms",
         ));
     }
+    if engine_only {
+        modes.push(("--build", "build_find_ms"));
+        modes.push(("--emoji", "emoji_first_ms,emoji_repeat_ms"));
+    }
     print!("pair,build,parser_ms,first_find_ms,repeat_find_ms,first_history_ms,repeat_history_ms");
     for (_, labels) in &modes {
         print!(",{labels}");
     }
-    println!(",pty_ms,cursor_ms,p95_ms,burst_cpu_ms,peak_bytes");
+    if !engine_only {
+        print!(",pty_ms,cursor_ms,p95_ms,burst_cpu_ms,peak_bytes");
+    }
+    println!();
     let mut builds = [("previous", old), ("universal", Path::new(".build"))];
     for pair in 1..=4 {
         for (label, build) in builds {
-            let row = engine(build, &modes)?;
-            println!("{pair},{label},{},{}", row.join(","), terminal(build)?);
+            let mut row = engine(build, &modes)?;
+            if !engine_only {
+                row.push(terminal(build)?);
+            }
+            println!("{pair},{label},{}", row.join(","));
             io::stdout().flush()?;
         }
         builds.reverse();
@@ -304,6 +316,12 @@ fn scrollback_excludes_the_first_run() {
         ["33.0", "5.5", "44.0", "0.00055"]
     );
     assert!(scrollback(&good.replace("4,7,", "5,7,")).is_err());
+    // Keep sub-microsecond polls distinguishable after averaging the middle two runs.
+    let mut polls = [
+        0.25, 0.000020, 0.000021, 0.000020, 0.000021, 0.000020, 0.000021, 0.000020, 0.000021,
+        0.000020, 0.000021,
+    ];
+    assert_eq!(measurements(&mut polls).unwrap()[1], "0.0000205");
 }
 
 #[test]

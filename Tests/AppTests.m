@@ -109,6 +109,8 @@ static void runChecks(App *app) {
         for (int i=0; i<256; i++) {
             if (i==32) [log appendString:@"\033[8mNeedle\033[0m!\r\n"];
             else if (i==64) [log appendString:@"界😀e\u0301 Ne\033[32med\033[0mLe  \r\n"];
+            else if (i==65) [log appendString:@"Long_0123456789ab\033[32mcdef0123456789\033[0m\r\n"];
+            else if (i==66) [log appendString:@"Zed\tYen\r\n"];
             else [log appendFormat:@"log row %d\r\n",i];
         }
         NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -127,6 +129,16 @@ static void runChecks(App *app) {
         [view findPrevious:YES];
         match = [[view valueForKey:@"selection"] rangeValue];
         assert([[view textInRange:match] isEqual:@"😀e\u0301"]);
+        [view followPrompt];
+        [view setValue:@"long_0123456789ABCDEF0123456789   " forKey:@"query"];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert(match.length==34);
+        assert([[view textInRange:match] isEqual:@"Long_0123456789abcdef0123456789"]);
+        [view setValue:@"zed     yen" forKey:@"query"];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert([[view textInRange:match] isEqual:@"Zed     Yen"]);
         [view followPrompt];
         // Search again after a full turn of the history ring. Previously negative
         // rows must be searchable as soon as their contents change.
@@ -187,15 +199,18 @@ static void runChecks(App *app) {
         for (int row=-t->history; row<0; row++) {
             Line *line = terminalHistoryLine(t,row);
             if (!line->encoded) continue;
-            size_t n = plain_row(line->cells,line->encoded,direct,cols);
+            size_t n = plain_row(line->cells,line->encoded,direct,cols,true);
             if (!n) continue;
-            assert(cellText(t,row,0,cols,replay,map)==n);
+            assert(cellText(t,row,0,cols,replay,map,true)==n);
             assert(!memcmp(direct,replay,n*sizeof *direct));
+            size_t trimmed = plain_row(line->cells,line->encoded,direct,cols,false);
+            assert(trimmed<=n && !memcmp(direct,replay,trimmed*sizeof *direct));
+            for (size_t i=trimmed; i<n; i++) assert(replay[i]==' ');
             compared++;
         }
         assert(compared>100);
         const char colored[] = "\033[1;32mPASS\033[0m test";
-        assert(plain_row(colored,sizeof colored-1,direct,cols)==cols);
+        assert(plain_row(colored,sizeof colored-1,direct,cols,true)==cols);
         uint64_t mask = search_mask(colored,sizeof colored-1);
         uint64_t needed = search_mask("pass TEST  ",11);
         assert((mask&needed)==needed && !(mask&search_mask("z",1)));
@@ -205,21 +220,41 @@ static void runChecks(App *app) {
             assert(search_mask(&c,1) && search_mask(&c,1)==search_mask(&lower,1));
         }
         assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
-        // Exercise every eight-byte alignment with a color split inside a match.
-        const char pair[] = "12345678a\033[31mB\033[0m";
-        for (int offset=0; offset<=8; offset++) {
-            assert(search_candidate(pair+offset,sizeof pair-1-offset,'A','b',search_mask("Ab",2)));
-            assert(!search_candidate(pair+offset,sizeof pair-1-offset,'A','z',search_mask("Az",2)));
+        const char emoji[] = "A😀B";
+        assert(plain_row(emoji,sizeof emoji-1,direct,cols,false)==4);
+        assert([[[NSString alloc] initWithCharacters:direct length:4] isEqual:@"A😀B"]);
+        // Exercise every vector boundary and the overlapping final vector.
+        for (int len=2; len<=65; len++) {
+            unsigned char pair[65];
+            uint64_t ab = search_mask("Ab",2);
+            memset(pair,'x',len);
+            pair[0]='b'; pair[len-1]='a';
+            if (len>=17) assert(!search_candidate(pair,len,'A','b',ab));
+            for (int i=0; i<len; i++) {
+                memset(pair,'x',len);
+                pair[i]=0x80;
+                assert(search_candidate(pair,len,'A','b',ab));
+                pair[i]='a';
+                assert(search_candidate(pair,len,'A',0,search_mask("a",1)));
+                if (i+1<len) {
+                    pair[i+1]='B';
+                    assert(search_candidate(pair,len,'A','b',ab));
+                }
+                if (i+7<=len) {
+                    memcpy(pair+i,"a\033[31mB",7);
+                    assert(search_candidate(pair,len,'A','b',ab));
+                }
+            }
         }
         assert(search_candidate("K",3,'k','K',search_mask("k",1)));
         assert(search_candidate("Hello",5,' ','O',search_mask(" o",2)));
         const char rgb[] = "\033[38;2;88;180;28mPASS\033[0m\033[48;5;18m test\033[0m";
-        assert(plain_row(rgb,sizeof rgb-1,direct,cols)==cols);
+        assert(plain_row(rgb,sizeof rgb-1,direct,cols,true)==cols);
         assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
         for (NSString *s in @[@"\033[8;31msecret", @"\033[1;08msecret", @"\033[38;5;8mtext"])
-            assert(!plain_row(s.UTF8String,s.length,direct,cols));
+            assert(!plain_row(s.UTF8String,s.length,direct,cols,true));
         const char hidden[] = "\033[1;008msecret\033[0m";
-        assert(!plain_row(hidden,sizeof hidden-1,direct,cols));
+        assert(!plain_row(hidden,sizeof hidden-1,direct,cols,true));
         terminalResize(t,t->rows,5);
         assert(![view.history containsString:@"fresh NEEDLE"]);
         terminalResize(t,t->rows,cols);
@@ -233,10 +268,45 @@ static void runChecks(App *app) {
             }
         }
         terminalResize(t,t->rows,cols);
+        // Direct mutations need to invalidate both views before sessionUpdated runs.
+        [view toggleSplit:nil];
+        TerminalView *mirror = [view valueForKey:@"top"];
+        assert(view.isSplit && mirror.session==view.session);
+        terminalFeed(t,"\rSnapA",6);
+        NSString *snapshot = view.history;
+        assert(snapshot==view.history && [snapshot containsString:@"SnapA"]);
+        NSString *other = mirror.history;
+        assert([snapshot isEqual:other] && other==mirror.history);
+        terminalFeed(t,"\rSnapB",6);
+        assert([snapshot containsString:@"SnapA"] && ![snapshot containsString:@"SnapB"]);
+        assert([view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
+        terminalFeed(t,"\033[?1049hALT",11);
+        assert(![mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
+        terminalFeed(t,"\033[?1049l",8);
+        assert([mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
+        terminalReset(t);
+        assert(![view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
+        assert([mirror.history isEqual:[view textInRange:view.allRows cacheRows:NO]]);
+        [view closeSplit:nil];
         terminalClear(t);
         [view followPrompt];
         assert(![view.history containsString:@"fresh NEEDLE"]);
-        fprintf(stderr,"Concealment, Unicode columns, styled matches and Find wraparound passed\n");
+        terminalFeed(t,"\rLive",5);
+        NSString *live = view.history;
+        assert(live==view.history && [live containsString:@"Live"]);
+        terminalFeed(t,"\rDone",5);
+        assert([view.history containsString:@"Done"] && ![view.history containsString:@"Live"]);
+        // Allow the saved prefix but decline a second copy beyond the shared budget.
+        terminalResize(t,t->rows,320);
+        NSMutableString *wide = [NSMutableString string];
+        NSString *row = [@"X" stringByPaddingToLength:300 withString:@"X" startingAtIndex:0];
+        for (int i=0; i<2200; i++) [wide appendFormat:@"%@\r\n",row];
+        terminalFeed(t,wide.UTF8String,wide.length);
+        assert(view.history.length>HistoryTextLimit/2);
+        assert([view valueForKey:@"historyText"] && ![view valueForKey:@"historySnapshot"]);
+        terminalResize(t,t->rows,cols);
+        terminalClear(t);
+        fprintf(stderr,"Concealment, Unicode columns, wrapped Find and split-view history refresh passed\n");
     }
     if (getenv("M4TERM_LEAK_CHECK")) {
         fprintf(stderr,"Starting baseline scan %d\n",NSProcessInfo.processInfo.processIdentifier);

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="520" viewBox="0 0 1000 520" role="img" aria-labelledby="title desc">
 <title id="title">JTerm throughput compared with Rio, Ghostty, kitty and Apple Terminal</title>
-<desc id="desc">JTerm processed 103.0 MiB/s. Its throughput was 1.15× Rio, 1.17× Ghostty, 1.93× kitty, 3.81× Apple Terminal. Same M4, separate runs. Four sessions per app except one for Apple Terminal.</desc>
-<!-- Source: Benchmarks/pty-repeat.csv (current), Benchmarks/earlier-terminals.csv (external apps only) -->
+<desc id="desc">JTerm processed 113.6 MiB/s. Its throughput was 1.27× Rio, 1.29× Ghostty, 2.13× kitty, 4.20× Apple Terminal. Same M4, separate runs. Four sessions per app except one for Apple Terminal.</desc>
+<!-- Source: Benchmarks/pty-current.csv, Benchmarks/earlier-terminals.csv (external apps only) -->
 <rect width="1000" height="520" rx="20" fill="#090e1b"/>
 <g font-family="Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" fill="#f5f8ff" style="font-variant-numeric:tabular-nums">
 <text x="36" y="55" font-size="33" font-weight="700"><tspan fill="#75f1d3">JTerm</tspan><tspan fill="#667998">  /  </tspan>Terminal throughput</text>
@@ -20,36 +20,36 @@
 <text x="36" y="8" font-size="23" font-weight="600" fill="#75f1d3">JTerm</text>
 <rect x="287" y="-10" width="365" height="20" rx="4" fill="#1b2538"/>
 <rect x="287" y="-10" width="365.00" height="20" rx="4" fill="#75f1d3"/>
-<text x="789" y="7" font-size="21" text-anchor="end" fill="#75f1d3">103.0 MiB/s</text>
+<text x="789" y="7" font-size="21" text-anchor="end" fill="#75f1d3">113.6 MiB/s</text>
 <text x="964" y="8" font-size="18" font-weight="700" text-anchor="end" fill="#a1b4d0">Reference</text>
 </g>
 <g transform="translate(0 248)">
 <text x="36" y="8" font-size="23" font-weight="600" fill="#f5f8ff">Rio<tspan dx="5" font-size="17" font-weight="400" fill="#b4c4db">0.5.32</tspan></text>
 <rect x="287" y="-10" width="365" height="20" rx="4" fill="#1b2538"/>
-<rect x="287" y="-10" width="316.53" height="20" rx="4" fill="#879fbd"/>
+<rect x="287" y="-10" width="286.99" height="20" rx="4" fill="#879fbd"/>
 <text x="789" y="7" font-size="21" text-anchor="end" fill="#d3deef">89.4 MiB/s</text>
-<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">1.15×</text>
+<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">1.27×</text>
 </g>
 <g transform="translate(0 306)">
 <text x="36" y="8" font-size="23" font-weight="600" fill="#f5f8ff">Ghostty<tspan dx="5" font-size="17" font-weight="400" fill="#b4c4db">1.4.0</tspan></text>
 <rect x="287" y="-10" width="365" height="20" rx="4" fill="#1b2538"/>
-<rect x="287" y="-10" width="311.86" height="20" rx="4" fill="#879fbd"/>
+<rect x="287" y="-10" width="282.75" height="20" rx="4" fill="#879fbd"/>
 <text x="789" y="7" font-size="21" text-anchor="end" fill="#d3deef">88.0 MiB/s</text>
-<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">1.17×</text>
+<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">1.29×</text>
 </g>
 <g transform="translate(0 364)">
 <text x="36" y="8" font-size="23" font-weight="600" fill="#f5f8ff">kitty<tspan dx="5" font-size="17" font-weight="400" fill="#b4c4db">0.51.1</tspan></text>
 <rect x="287" y="-10" width="365" height="20" rx="4" fill="#1b2538"/>
-<rect x="287" y="-10" width="188.82" height="20" rx="4" fill="#879fbd"/>
+<rect x="287" y="-10" width="171.19" height="20" rx="4" fill="#879fbd"/>
 <text x="789" y="7" font-size="21" text-anchor="end" fill="#d3deef">53.3 MiB/s</text>
-<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">1.93×</text>
+<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">2.13×</text>
 </g>
 <g transform="translate(0 422)">
 <text x="36" y="8" font-size="23" font-weight="600" fill="#f5f8ff">Apple Terminal<tspan dx="5" font-size="17" font-weight="400" fill="#b4c4db">2.15</tspan></text>
 <rect x="287" y="-10" width="365" height="20" rx="4" fill="#1b2538"/>
-<rect x="287" y="-10" width="95.81" height="20" rx="4" fill="#879fbd"/>
+<rect x="287" y="-10" width="86.87" height="20" rx="4" fill="#879fbd"/>
 <text x="789" y="7" font-size="21" text-anchor="end" fill="#d3deef">27.0 MiB/s</text>
-<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">3.81×</text>
+<text x="964" y="8" font-size="27" font-weight="700" text-anchor="end" fill="#75f1d3">4.20×</text>
 </g>
 <path d="M36 459H964" stroke="#2b384d"/>
 <text x="36" y="495" font-size="19" fill="#becadc">Same M4, earlier competitor runs. Four sessions per app, except one for Apple Terminal.</text>

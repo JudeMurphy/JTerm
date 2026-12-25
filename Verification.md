@@ -4,7 +4,50 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-[Eight session measurements](Benchmarks/styles.csv) compare this build with [fb7c84b](https://github.com/JudeMurphy/JTerm/commit/fb7c84b). The [selection tests](Benchmarks/selection.csv), [colored log comparison](Benchmarks/colored.csv), [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [Rust driver](Benchmarks/compare.rs) preserves the paired run order and CSV columns used for these measurements. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
+### Search and history measurements
+
+[Four alternating pairs](Benchmarks/search.csv) compare the current build (`universal`) with [6b56521](https://github.com/JudeMurphy/JTerm/commit/6b56521) (`previous`) using the same benchmark source and compiler settings. The [four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. Competitor timings are from the [same payload and Mac](Benchmarks/earlier-terminals.csv) in a separate round.
+
+The first mixed-log history read follows Find. Each repeat times 32 consecutive reads of unchanged output and reports elapsed time per call. This batches short intervals to reduce clock quantization. The benchmark checks the final string of each batch against a separate extraction after timing. These are in-process calls. A client requesting the string over AppleScript also pays for serialization and transport. The other repeat tests retain one call per interval. Every Select All repeat includes a new character on the screen before timing starts.
+
+`--build` searches for `error` at the end of a build log with numbered package names and versions. `--emoji` checks a colored test log with two supplementary Unicode symbols per row. Both use 5,120 rows on a 104 × 29 grid. The other modes follow the workloads described below.
+
+| In-process median | 6b56521 | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| Read mixed history after Find, first call | 263.33 µs | 263.25 µs | 1.00× |
+| Read the same unchanged history again | 9.661 µs | 0.017 µs | 568× |
+| Find `error` in build output | 2.214 ms | 0.081 ms | 27.44× |
+| Find `test failed` in colored output | 0.346 ms | 0.080 ms | 4.31× |
+| Select All and read a colored emoji log | 3.190 ms | 0.375 ms | 8.52× |
+| Find `needle` in a mixed log | 1.271 ms | 1.287 ms | 0.99× |
+| Parse the 128-byte RGB rows | 0.570 ms | 0.597 ms | 0.95× |
+
+Ratios use unrounded medians. The largest gain comes from returning an immutable snapshot of 224,224 UTF-16 units. Every new input chunk invalidates that snapshot. The first read after Find was essentially tied, and individual mixed-log searches and some styled-log measurements were slower. The CSV includes every timed workload and both builds.
+
+### Checks on this build
+
+`make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed on this Mac. Both Rust files passed rustfmt and Clippy with warnings denied. The sanitizer run covered the C engine and 100,000 fragmented writes with the optimized Rust library linked in. The engine exit scan, 30-session comparison and final GUI scan each reported zero leaked bytes. The packaging test checked both slices and verified that failed rebuilds preserved the prior bundle.
+
+The app tests checked edits in place, screen resets, alternate screens and both panes before a view notification arrived. They also checked that a large saved prefix prevented snapshot retention, and covered ANSI splits across vector boundaries, hidden cells, Unicode, padding, resizes and scrolling through a full ring.
+
+### Reproduce the search and history measurements
+
+```sh
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
+old=$(mktemp -d "$PWD/.build/old.XXXXXX")
+git archive 6b56521 | tar -xf - -C "$old"
+cp Benchmarks/Scrollback.m "$old/Benchmarks/"
+make -C "$old" -j4 .build/parser .build/scrollback
+.build/compare "$old/.build" --engine > .build/search.csv
+for run in 1 2 3 4; do
+    printf '%s,' "$run"
+    .build/compare .build --pty
+done
+```
+
+### Earlier universal measurements
+
+[Eight session measurements](Benchmarks/styles.csv) compare the earlier universal build with [fb7c84b](https://github.com/JudeMurphy/JTerm/commit/fb7c84b). The [selection tests](Benchmarks/selection.csv), [colored log comparison](Benchmarks/colored.csv), [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [Rust driver](Benchmarks/compare.rs) preserves the paired run order and CSV columns used for these measurements. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
 
 The in-memory tests launch fresh processes for each measurement. Parser timing is the sum of the three averages over ten repetitions after warming the parser. Find searches 4,096 saved rows followed by the screen for one case-insensitive hit on the last row. Text extraction immediately follows Find. The first extraction can benefit from rows visited by Find. Repeat columns are medians of the next ten calls per process. The README takes the median of the four process results for each build. Cursor columns are the median and p95 of 101 idle round trips within each session.
 
@@ -18,7 +61,7 @@ The CPU column subtracts the terminal process’s cumulative CPU time before the
 
 ### Reproduce the paired run
 
-Install both Rust targets as described in the [README](README.md#build-and-run).
+For the older comparison, start from `6b56521` to use the original single-read driver. Install both Rust targets as described in the [README](README.md#build-and-run).
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
@@ -78,7 +121,7 @@ done
 ) > "$dir/read-waits.csv"
 ```
 
-### Checks
+### Earlier universal checks
 
 The clean package test rebuilt and signed both architectures, then verified that packaging failures left the previous bundle intact. The engine and AppKit tests covered row replay, tabs, restoration, a full turn of the history ring, changing widths and 30 close cycles. They also checked repeated extraction after live text edits, a match moving into saved history, alternate screen transitions and clearing the ring. A direct row-by-row read checked full and partial selections independently of the joined history. Tests checked letter case, padding, ANSI styling and the Unicode fallback in the Rust search filter. The direct text test compared accepted rows with libvterm’s UTF-16 output, including colored lines. The test also forced decoder fallback for plain and zero-padded concealment codes and compared 320- and 640-column history with uncached reads. The engine tests compared colored rows on both sides of a wrap boundary against libvterm, with a split reset. The sanitizer run instrumented the C engine and stress driver, with the optimized Rust library linked in. With Apple Development signing, the engine exit scan, 30-window lifecycle comparison and full GUI process scan each reported zero leaked bytes. The installed app was left untouched. A separate temporary JTerm session launched the universal JBash build on a real PTY. JUtils counted seven matching Info.plist lines, and a batch of sed, awk and sort commands returned the expected bytes.
 

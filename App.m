@@ -4,6 +4,7 @@
 #import "Profiles.h"
 
 static const CGFloat PaddingX = 16, PaddingY = 12;
+static const NSUInteger HistoryTextLimit = 1024*1024;
 
 static BOOL confirmClose(void) {
     NSAlert *alert = [NSAlert new];
@@ -40,8 +41,8 @@ static VTermModifier modifiers(NSEvent *e) {
     NSInteger _anchor;
     NSString *_marked, *_query, *_searched;
     int _searchCols;
-    uint64_t _searchID, _historyRevision;
-    NSString *_historyText;
+    uint64_t _searchID, _historyRevision, _screenRevision;
+    NSString *_historyText, *_historySnapshot;
     BOOL _historyMiss;
     NSSearchField *_findField;
     NSMutableIndexSet *_marks;
@@ -286,12 +287,54 @@ static VTermModifier modifiers(NSEvent *e) {
 
 extern uint64_t search_mask(const void *, size_t);
 extern bool search_candidate(const void *, size_t, uint8_t, uint8_t, uint64_t);
-extern size_t plain_row(const void *, size_t, unichar *, size_t);
+extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
+
+// Probe expanded cells before allocating or caching text. Unicode needs Foundation.
+static bool cellCandidate(Line *line, uint8_t lead, uint8_t second) {
+    if (lead<=' ' || second<=' ') return true;
+    unsigned prior = 0;
+    for (int i=0; i<line->cols; i++) {
+        const uint32_t *chars = vterm_row_chars(line->cells,i);
+        unsigned c = chars ? chars[0] : 0;
+        if (c>=128 || (c && chars[1])) return true;
+        if (prior==(lead|32) && (c|32)==(second|32)) return true;
+        prior = c|32;
+    }
+    return false;
+}
+
+// Write one multi-unit glyph without constructing an NSString for each cell.
+static NSUInteger glyphText(Terminal *t, int row, int col, const uint32_t *chars, unichar *text) {
+    NSUInteger n = 0;
+    for (int i=0; i<VTERM_MAX_CHARS_PER_CELL && chars[i]; i++) {
+        uint32_t ch = chars[i];
+        if (ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff) || ch==0xfeff || ch==0xfffe || ch==0xffff) {
+            NSString *glyph = cellString(terminalCell(t,row,col));
+            [glyph getCharacters:text range:NSMakeRange(0,glyph.length)];
+            return glyph.length;
+        }
+        if (ch<=0xffff) text[n++] = ch;
+        else {
+            CFStringGetSurrogatePairForLongCharacter(ch,text+n);
+            n += 2;
+        }
+    }
+    return n;
+}
 
 // Find indexes UTF-16 units, while selections use terminal columns.
-static NSUInteger cellText(Terminal *t, int row, int lo, int hi, unichar *text, int *map) {
+static NSUInteger cellText(Terminal *t, int row, int lo, int hi, unichar *text, int *map, bool pad) {
     int cols;
     const void *cells = terminalRow(t,row,&cols);
+    if (!pad) {
+        if (!cells) return 0;
+        hi = MIN(hi,cols);
+        while (hi>lo) {
+            const uint32_t *chars = vterm_row_chars(cells,hi-1);
+            if (chars && chars[0]) break;
+            hi--;
+        }
+    }
     NSUInteger n = 0;
     for (int c=lo; c<hi; c++) {
         const uint32_t *chars = cells && c<cols ? vterm_row_chars(cells,c) : NULL;
@@ -299,10 +342,9 @@ static NSUInteger cellText(Terminal *t, int row, int lo, int hi, unichar *text, 
         if (!ch) ch = ' ';
         else if (ch == UINT32_MAX) continue;
         else if (ch > 0xffff || chars[1]) {
-            NSString *glyph = cellString(terminalCell(t,row,c));
-            [glyph getCharacters:text+n range:NSMakeRange(0,glyph.length)];
-            if (map) for (NSUInteger j=0; j<glyph.length; j++) map[n+j] = c;
-            n += glyph.length;
+            NSUInteger units = glyphText(t,row,c,chars,text+n);
+            if (map) for (NSUInteger j=0; j<units; j++) map[n+j] = c;
+            n += units;
             continue;
         }
         if (map) map[n] = c;
@@ -311,15 +353,17 @@ static NSUInteger cellText(Terminal *t, int row, int lo, int hi, unichar *text, 
     return n;
 }
 
-static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, int *map, BOOL cache) {
+static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, int *map, BOOL cache, BOOL searching) {
     Line *saved = !lo && hi == t->cols && hi > 0 ? terminalHistoryLine(t,row) : NULL;
     if (saved && !map && saved->textCols == hi) {
         memcpy(text,saved->text,saved->textLen*sizeof(*text));
         return saved->textLen;
     }
+    // Find can match padding, while a text export immediately trims it.
+    bool pad = searching || (cache && saved && hi<=512);
     NSUInteger n = saved && !map && saved->encoded && saved->cols == hi ?
-        plain_row(saved->cells,saved->encoded,text,hi) : 0;
-    if (!n) n = cellText(t,row,lo,hi,text,map);
+        plain_row(saved->cells,saved->encoded,text,hi,pad) : 0;
+    if (!n) n = cellText(t,row,lo,hi,text,map,pad);
     // Find keeps up to 1 KiB per saved row. History exports already retain the joined text.
     if (cache && saved && hi <= 512 && n && n <= 512 && saved->textCols != hi) {
         if (saved->textCapacity < n) {
@@ -354,7 +398,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         int lo = i%_t->cols;
         int hi = MIN((NSUInteger)_t->cols,lo+NSMaxRange(range)-i);
         unichar *line = buffer+used;
-        NSUInteger n = rowText(_t,row,lo,hi,line,NULL,cache);
+        NSUInteger n = rowText(_t,row,lo,hi,line,NULL,cache,NO);
         while (n && line[n-1]==' ') n--;
         i += hi-lo;
         if (i < NSMaxRange(range)) {
@@ -414,6 +458,9 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 
 // The ring can change without scrolling when rows are popped, resized or cleared.
 - (void)syncHistory {
+    if (_screenRevision == _t->screenRevision && _historyRevision == _t->historyRevision) return;
+    _screenRevision = _t->screenRevision;
+    _historySnapshot = nil;
     if (_historyRevision == _t->historyRevision) return;
     _historyRevision = _t->historyRevision;
     _historyText = nil;
@@ -504,7 +551,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     [(TerminalView *)self.window.contentView sessionUpdated];
 }
 - (void)resetTerminal:(id)sender {
-    vterm_screen_reset(_t->screen,1);
+    terminalReset(_t);
     [self followPrompt];
     if (!_session.busy) [_session send:@"\014"];
 }
@@ -527,23 +574,28 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 
 - (NSString *)history {
     [self syncHistory];
+    if (_historySnapshot) return _historySnapshot;
     int history = _t->alternate ? 0 : _t->history;
     int cols = _t->cols;
     NSRange screen = NSMakeRange(HistoryLimit*cols,_t->rows*cols);
-    if (!history)
-        return [self textInRange:self.allRows cacheRows:YES];
-
-    // Only immutable saved rows are reusable. Re-read the join and live cells every time.
-    NSString *prefix = _historyText;
-    if (!prefix) {
-        // A wide grid can still contain short lines. Budget the retained text
-        // after trimming padding, and keep per-row reuse for oversized exports.
-        prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols)
-                         cacheRows:history*cols > 1024*1024];
-        if (prefix.length <= 1024*1024) _historyText = prefix;
+    // An edit can change both the live cells and their join with immutable saved rows.
+    NSString *text = [self textInRange:screen cacheRows:YES];
+    if (history) {
+        NSString *prefix = _historyText;
+        if (!prefix) {
+            // A wide grid can still contain short lines. Budget the retained text
+            // after trimming padding, and keep per-row reuse for oversized exports.
+            prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols)
+                             cacheRows:history*cols > HistoryTextLimit];
+            if (prefix.length <= HistoryTextLimit) _historyText = prefix;
+        }
+        NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
+        text = [prefix stringByAppendingString:[join stringByAppendingString:text]];
     }
-    NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
-    return [prefix stringByAppendingString:[join stringByAppendingString:[self textInRange:screen cacheRows:YES]]];
+    // Keep both strings within the existing per-view budget.
+    if (_historyText.length+text.length > HistoryTextLimit) return text;
+    _historySnapshot = text.copy;
+    return _historySnapshot;
 }
 
 - (void)findText:(NSMenuItem *)sender {
@@ -599,7 +651,10 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     unichar firstChar = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? [_query characterAtIndex:0] : 128;
     const char *query = firstChar<128 ? _query.UTF8String : NULL;
     uint64_t required = query ? search_mask(query,_query.length) : 0;
-    uint8_t lastChar = required ? query[_query.length-1] : 0;
+    // A middle pair avoids common prefixes. A one-character query checks just its first byte.
+    NSUInteger length = query ? _query.length : 0;
+    NSUInteger key = length > 1 ? (length-1)/2 : 0;
+    uint8_t lead = length ? query[key] : 0, second = length>1 ? query[key+1] : 0;
     for (int i=0; i<=count; i++) {
         int row = first + (start-first+count+(previous ? -i : i))%count;
         // A forward pass starting at the oldest row reached the screen without a hit.
@@ -612,19 +667,21 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         }
         Line *saved = !lo && hi == _t->cols ? terminalHistoryLine(_t,row) : NULL;
         if (saved && saved->missedSearch == _searchID) continue;
-        if (saved && saved->encoded && required &&
-            !search_candidate(saved->cells,saved->encoded,firstChar,lastChar,required)) {
+        if (saved && required && !(saved->encoded ?
+            search_candidate(saved->cells,saved->encoded,lead,second,required) :
+            cellCandidate(saved,lead,second))) {
             saved->missedSearch = _searchID;
             continue;
         }
         @autoreleasepool {
             int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
             unichar chars[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
-            NSUInteger n = rowText(_t,row,lo,hi,chars,saved ? NULL : map,YES);
+            NSUInteger n = rowText(_t,row,lo,hi,chars,saved ? NULL : map,YES,YES);
             // Foundation handles Unicode case folding and confirms every candidate.
             if (firstChar < 128) {
                 NSUInteger j = 0;
-                while (j<n && chars[j]<128 && (chars[j]|0x20)!=(firstChar|0x20)) j++;
+                while (j<n && chars[j]<128 && ((chars[j]|32)!=(lead|32) ||
+                       (second && j+1<n && (chars[j+1]|32)!=(second|32)))) j++;
                 if (j==n) {
                     if (saved) saved->missedSearch = _searchID;
                     continue;
@@ -637,7 +694,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
                 continue;
             }
             // Only a confirmed hit needs a UTF-16 to terminal-column map.
-            if (saved) rowText(_t,row,lo,hi,chars,map,YES);
+            if (saved) rowText(_t,row,lo,hi,chars,map,YES,YES);
             int left = map[match.location], right = map[NSMaxRange(match)-1];
             _selection = NSMakeRange(base+left,right-left+1);
             self.offset = _t->rows/2-row;

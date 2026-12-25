@@ -135,6 +135,11 @@ void terminalClear(Terminal *t) {
     clearHistory(t);
 }
 
+void terminalReset(Terminal *t) {
+    t->screenRevision++;
+    vterm_screen_reset(t->screen, 1);
+}
+
 // Answer foreground, background and cursor probes without a CLI timeout.
 static int queryColor(int command, VTermStringFragment s, void *ctx) {
     Terminal *t = ctx;
@@ -174,7 +179,7 @@ void terminalInit(Terminal *t, int rows, int cols) {
     static const VTermStateFallbacks fallback = {.osc=queryColor};
     vterm_screen_set_unrecognised_fallbacks(t->screen,&fallback,t);
     vterm_screen_set_damage_merge(t->screen, VTERM_DAMAGE_SCREEN);
-    vterm_screen_reset(t->screen, 1);
+    terminalReset(t);
 }
 
 void terminalFree(Terminal *t) {
@@ -227,6 +232,8 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
 #endif
 
 void terminalFeed(Terminal *t, const char *data, size_t length) {
+    // Even an in-place edit, wrap change or alternate-screen switch invalidates a snapshot.
+    t->screenRevision++;
 #ifndef M4TERM_REFERENCE
     while (length >= 2048) {
         size_t n = scrollBatch(t,data,length);

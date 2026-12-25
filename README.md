@@ -12,7 +12,7 @@
 
 **JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [split the view](#working-in-jterm). Watch a build run in one pane while you search earlier output in the other. Both panes share a single shell.
 
-On an M4 MacBook Air, JTerm processed **24.5 MiB at 103.0 MiB/s** through the pseudo-terminal. That’s **1.17× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
+On an M4 MacBook Air, JTerm processed **24.5 MiB at 113.6 MiB/s** through the pseudo-terminal. That’s **1.29× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
 
 ## Build and run
 
@@ -64,49 +64,55 @@ JTerm results are medians of four runs per workload using the ARM64 slice of the
 
 ### Terminal output and response
 
-JTerm processed **401,408 lines in 237.79 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
+JTerm processed **401,408 lines in 215.60 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
 
-![For 24.5 MiB of terminal output, JTerm delivered 1.15× the throughput of Rio, 1.17× Ghostty, 1.93× kitty and 3.81× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
+![For 24.5 MiB of terminal output, JTerm delivered 1.27× the throughput of Rio, 1.29× Ghostty, 2.13× kitty and 4.20× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
 
-The chart compares [JTerm’s current runs](Benchmarks/pty-repeat.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
+The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
 
 | Workload | Result |
 | --- | ---: |
-| PTY throughput for 24.5 MiB | **103.0 MiB/s** |
-| Idle cursor reply | 68.04 µs |
-| Idle cursor reply, p95 | 80.50 µs |
-| Terminal CPU during burst test | 400.55 ms |
-| Peak terminal memory footprint | 107.48 MiB |
-| Parse the same 24.5 MiB in memory | 23.84 ms |
+| PTY throughput for 24.5 MiB | **113.6 MiB/s** |
+| Idle cursor reply | 57.94 µs |
+| Idle cursor reply, p95 | 79.54 µs |
+| Terminal CPU during burst test | 358.50 ms |
+| Peak terminal memory footprint | 118.55 MiB |
+| Parse the same 24.5 MiB in memory | 22.76 ms |
 
 Each session measured 101 idle cursor replies. The p95 value is the median of the four session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
 ### Search and scrollback
 
-Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches for a single match on the last row. The mixed log combines plain, colored and multilingual text.
+Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches for a single match on the last row. The build log lists numbered packages and versions. The mixed log combines plain, colored and multilingual text.
 
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
-| Find `test failed` in a colored log | 0.323 ms | — |
-| Read colored log history | 0.390 ms | — |
-| Read the colored log after Select All | 0.390 ms | 9.60 µs |
-| Find `needle` in a mixed log | 1.242 ms | 9.98 µs |
-| Read mixed log history after Find | 0.258 ms | 9.15 µs |
+| Find `error` in a build log | 0.081 ms | — |
+| Find `test failed` in a colored log | 0.080 ms | — |
+| Read colored log history | 0.341 ms | — |
+| Read the colored log after Select All | 0.336 ms | 9.53 µs |
+| Read a colored emoji log after Select All | 0.375 ms | 8.85 µs |
+| Find `needle` in a mixed log | 1.287 ms | 10.63 µs |
+| Read mixed log history after Find, unchanged on repeat | 0.263 ms | 17.0 ns |
 
 | Select All workload | Parse input | First read | Repeat read |
 | --- | ---: | ---: | ---: |
-| 104 columns · RGB · 64 bytes per row | 0.511 ms | 0.412 ms | 6.95 µs |
-| 104 columns · RGB · 128 bytes per row | 0.542 ms | 0.540 ms | 13.70 µs |
-| 320 columns · green PASS · 64 bytes per row | 0.741 ms | 1.007 ms | 16.52 µs |
-| 640 columns · green PASS · 64 bytes per row | 1.153 ms | 1.311 ms | 25.12 µs |
+| 104 columns · RGB · 64 bytes per row | 0.526 ms | 0.332 ms | 6.50 µs |
+| 104 columns · RGB · 128 bytes per row | 0.597 ms | 0.563 ms | 14.05 µs |
+| 320 columns · green PASS · 64 bytes per row | 0.776 ms | 1.045 ms | 12.90 µs |
+| 640 columns · green PASS · 64 bytes per row | 1.180 ms | 0.712 ms | 16.58 µs |
 
-Repeat times use ten calls per run. Each repeated Select All read follows a live edit. The test checks every character after timing and excludes the clipboard, file I/O and printing. A dash marks an unmeasured case.
+Each repeated Select All read follows a live edit. The mixed history repeat measures the in-process cost of getting an unchanged string, using ten batches of 32 calls. Other repeats time ten individual calls. The tests check the extracted text after timing and exclude AppleScript, clipboard transfers, file I/O and printing. A dash marks an unmeasured case.
 
-[Terminal data](Benchmarks/pty-repeat.csv) (`current` rows) · [Parser and scrollback data](Benchmarks/styles.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
+[Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/search.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
 
 ## Why JTerm is fast
 
-JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. Find probes the first and last search characters eight bytes at a time, then checks which characters occur in a saved row. Unicode rows go through Foundation, which also confirms every hit. A repeated query can skip unchanged rows that already failed to match. Rust copies printable spans directly and skips validated style codes when reading saved text. Rows that may conceal text or require complex glyph handling go through libvterm. History export and Select All share the joined text until the history changes. Each view retains up to 1,048,576 UTF-16 units in addition to the 1 KiB per-row limit. JTerm always rereads the live screen and the line wrap where it joins the saved text. [Metal draws the visible grid in one call](#inside-jterm).
+JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing.
+
+For ASCII searches, Find can rule out rows missing an adjacent pair of letters from the query before decoding the text. It allows for color changes between letters and sends Unicode to Foundation, which confirms every hit. Repeating a query skips unchanged rows that already failed to match.
+
+Rust copies printable spans directly to UTF-16 and skips validated style codes when reading saved text. Rows that may conceal text or require complex glyph handling go through libvterm. History export and Select All can reuse an immutable snapshot until new input, a reset, a resize or a change to the scrollback. After an edit, JTerm rereads the live screen and the line wrap where it joins the saved text. Each view shares a limit of 1,048,576 UTF-16 units between the saved prefix and full snapshot, in addition to the 1 KiB per-row limit. [Metal draws the visible grid in one call](#inside-jterm).
 
 ## Working in JTerm
 
@@ -199,7 +205,7 @@ make .build/throughput .build/parser .build/scrollback
 .build/throughput .build
 .build/parser
 .build/scrollback
-for mode in color search selection rgb styled wide ultrawide; do
+for mode in build color search selection emoji rgb styled wide ultrawide; do
   .build/scrollback "--$mode"
 done
 ```

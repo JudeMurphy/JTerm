@@ -26,12 +26,13 @@ typedef struct {
     int limit;
     uint32_t foreground, background, cursor, selection;
     unsigned long long scrolled;
-    uint64_t historyRevision;
+    uint64_t historyRevision, screenRevision;
     Line lines[HistoryLimit];
 } Terminal;
 
 void terminalInit(Terminal *, int rows, int cols);
 void terminalClear(Terminal *);
+void terminalReset(Terminal *);
 void terminalFree(Terminal *);
 void terminalResize(Terminal *, int rows, int cols);
 void terminalFeed(Terminal *, const char *, size_t);
