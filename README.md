@@ -4,13 +4,14 @@
 
 <p align="center">
   <a href="#build-and-run">Get started</a> ·
+  <a href="#find-a-path-in-colored-output">Find a path</a> ·
   <a href="#agent-skill">Agent skill</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="#performance">Benchmarks</a> ·
   <a href="#reliability-and-limits">Verify</a>
 </p>
 
-**JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [watch a build and search its history](#read-two-parts-of-one-log) in two views of the same shell. Use **⌘T** for a separate shell.
+**JTerm is a native macOS terminal with a Rust engine for Intel and Apple Silicon.** Press **⌘D** to [watch a build and search its history](#read-two-parts-of-one-log) in two views of one shell. Press **⌘T** for a separate shell.
 
 | M4 MacBook Air | JTerm median | Test details |
 | --- | ---: | --- |
@@ -42,6 +43,16 @@ Launch the bundle with Finder or `open` so macOS registers it. To install, run `
 
 Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
 
+### Find a path in colored output
+
+Run this in JTerm to print a path that changes color halfway through.
+
+```sh
+printf 'crates/main/\033[35msrc/\033[36mlib.rs\033[0m:18:pub fn build() {}\n'
+```
+
+Press **⌘F**, type `src/LIB.rs` and press **Return**. Find selects `src/lib.rs` across the color change. Matching ignores case and works within one display row. If a long path wraps, search for its filename and check the surrounding text.
+
 ## Agent skill
 
 The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code open a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) to run scripts and capture status, and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files. The [agent command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) helps you choose the right tool for each task.
@@ -51,19 +62,21 @@ The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code ope
 | Codex | `$jterm Open this project in a fresh JTerm window and verify its working directory.` |
 | Claude Code | `/jterm Show me how to scroll through a build log while watching new output in the same session.` |
 
-To revisit a file in a visible build log, use **⌘F** and enter a path such as `src/lib.rs`. Find follows the path across color changes within a display row. For a complete list of files, search the repository directly. Scrollback can omit older rows and wrap long paths.
+Use [Find](#find-a-path-in-colored-output) to revisit a path you saw in a running session. For a complete file list, search the checkout directly. Older rows can leave scrollback.
 
 Both agents share one skill in this checkout. To adopt it elsewhere, copy the [skill folder](.agents/skills/jterm) into the project's `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. For both, keep the Codex copy and the relative link `.claude/skills/jterm` → `../../.agents/skills/jterm`. Install JTerm separately. Remove the project skill entries to opt out.
 
-### Use JBash and JUtils for a single command
+### Inspect source with JBash and JUtils
 
-With local builds of [JBash](https://github.com/JudeMurphy/JBash) and [JUtils](https://github.com/JudeMurphy/JUtils), try this from the JTerm checkout. Set the two paths to your builds. The command leaves the login shell and startup files unchanged.
+To inspect the Rust code behind Find, run this from the JTerm checkout. Set the paths to your [JBash](https://github.com/JudeMurphy/JBash) and [JUtils](https://github.com/JudeMurphy/JUtils) builds. JBash starts one command and leaves your login shell unchanged.
 
 ```sh
 JBASH=/path/to/JBash/target/universal/jbash
 JUTILS=/path/to/JUtils/dist/jutils
-"$JBASH" -c 'LC_ALL=C "$1" pipe grep -aF CFBundle "$2" :: wc -l' check "$JUTILS" Info.plist
+"$JBASH" -c 'LC_ALL=C "$1" pipe nl -ba "$2" :: sed -n 249,262p' inspect "$JUTILS" Engine.rs
 ```
+
+JUtils prints the excerpt with its original line numbers. Look for `literal_pattern` in [Engine.rs](Engine.rs).
 
 ## Performance
 
@@ -123,7 +136,7 @@ Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find se
 | 320 columns · green PASS · 64 bytes per row | 0.779 ms | 1.046 ms | 12.98 µs |
 | 640 columns · green PASS · 64 bytes per row | 1.203 ms | 0.860 ms | 18.53 µs |
 
-The path tests use generated search results with file names, line numbers and Rust snippets. Every preceding row contains `src/lib_test.rs`. The plain and colored tests show the same text.
+The [path benchmark](Benchmarks/Scrollback.m) prints 5,120 near matches containing `src/lib_test.rs`, then appends `crates/main/src/lib.rs:18:pub fn build() {}`. It searches for `src/LIB.rs` and checks that the selected text is `src/lib.rs`. Both variants print the same text. Only the preceding results change color.
 
 Find can skip saved rows without decoding them. If you then read the full history, JTerm decodes those rows on demand. [Finding `needle` and reading the mixed log](Verification.md#finding-paths-in-command-output) took **0.679 ms** together, using the median of the combined time in each run.
 
