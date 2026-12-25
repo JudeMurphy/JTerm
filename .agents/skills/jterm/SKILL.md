@@ -1,14 +1,15 @@
 ---
 name: jterm
-description: Use JTerm on macOS when asked to open or inspect a visible terminal session, manage its tabs or split views, search scrollback, or automate JTerm through AppleScript. Keep routine command execution in the agent runner.
+description: Use JTerm on macOS when asked to launch an approved program with jterm-exec, open or inspect a visible session, manage tabs or splits, search scrollback, or automate JTerm through AppleScript.
 ---
 
 # JTerm
 
-Use a trusted JTerm.app on a Mac with a graphical session. This skill grants no additional permissions. Keep commands within the agent's sandbox and approval rules. If automation is unavailable or denied, report the limitation. Never use a terminal window to bypass the runner.
+This skill grants no additional permissions. Keep commands within the agent's sandbox and approval rules. Use a trusted JTerm.app for visible sessions. If automation is unavailable or denied, report the limitation. Never use a terminal window or launcher to bypass the runner.
 
 | Need | Choose |
 | --- | --- |
+| Pass an approved executable through a JTerm integration | Use `jterm-exec /absolute/path/to/program ARG...` with the runner's pipes. It preserves streams and status. Launch the program directly when possible to avoid extra startup. |
 | Show a live session to the user | Open JTerm. A new window (⌘N) or tab (⌘T) has its own shell. A split (⌘D) shows two views of one shell with independent scroll positions. |
 | Locate an error in the current session | Press ⌘F, enter literal text such as `error` or a marker like `❌`, then press Return. Use ⌘G for the next match and ⇧⌘G for the previous one. Find ignores case and searches one display row at a time. |
 | Revisit a path in visible command output | Search for a distinctive path such as `src/lib.rs`. Color changes inside the path are fine. For a wrapped path, look for the filename and check the surrounding rows. Confirm the exact case and directory in the checkout before editing. |
@@ -16,6 +17,12 @@ Use a trusted JTerm.app on a Mac with a graphical session. This skill grants no 
 | Search a repository or saved log | Use the project's search tools or JUtils for supported reads. A wrapped line may span multiple terminal rows, and older output can leave scrollback. |
 
 For a visible build, use ⌘U to mark the starting row. Search the retained output for a failing test, then verify the result against that run’s exit status or saved log. A matching line can be part of an earlier run, a comment or a passing test name.
+
+## Background commands
+
+Use a trusted launcher only when the project selects it. The [build instructions](https://github.com/JudeMurphy/JTerm#run-an-agent-without-a-terminal) create `.build/jterm-exec`. Supply an absolute program path and pass its arguments separately. No shell expands them. Use JBash or the required interpreter for an approved script. For commands requiring a TTY, stay with the runner's supported interactive mode.
+
+For repeated approved reads, launch `LC_ALL=C /path/to/jterm-exec /path/to/jutils-agent` in the project with separate pipes. Follow [JUtils](https://github.com/JudeMurphy/JUtils) for supported requests. Send one JSON line at a time, check each result and keep stderr separate. Close stdin and wait when done. Never share a worker across projects, sandboxes or approval contexts.
 
 ## Open a project visibly
 

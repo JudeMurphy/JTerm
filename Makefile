@@ -2,7 +2,7 @@ CC = /usr/bin/clang
 export MACOSX_DEPLOYMENT_TARGET = 11.0
 ARCHS = -arch arm64 -arch x86_64
 FLAGS = $(ARCHS) -O3 -flto -Wl,-dead_strip -fstack-protector-strong -I. -Ivendor/include -Ivendor/src
-RUSTFLAGS = --edition 2024 --crate-type staticlib -O -C panic=abort -C lto=fat -C codegen-units=1
+RUSTFLAGS = --edition 2024 -O -C panic=abort -C lto=fat -C codegen-units=1
 CORE = Terminal.c vendor/src/*.c .build/engine.a
 HEADERS = *.h vendor/include/*.h vendor/src/*.h
 APP = .build/JTerm.app
@@ -14,10 +14,22 @@ all: $(BIN)
 
 .build/engine-%.a: Engine.rs Makefile rust-toolchain.toml
 	mkdir -p .build
-	rustc $(RUSTFLAGS) --target $*-apple-darwin $< -o $@
+	rustc $(RUSTFLAGS) --crate-type staticlib --target $*-apple-darwin $< -o $@
 
 .build/engine.a: .build/engine-aarch64.a .build/engine-x86_64.a
 	lipo -create $^ -output $@
+
+agent: .build/jterm-exec
+
+.build/jterm-exec-%: Tools/Exec.rs Makefile rust-toolchain.toml
+	mkdir -p .build
+	rustc $(RUSTFLAGS) -C strip=symbols --target $*-apple-darwin $< -o $@
+
+.build/jterm-exec: .build/jterm-exec-aarch64 .build/jterm-exec-x86_64
+	lipo -create $^ -output $@
+	codesign --force --sign - --timestamp=none $@
+	lipo $@ -verify_arch arm64 x86_64
+	codesign --verify --strict --all-architectures $@
 
 # Keep the signing choice local and rebuild both bundles when it changes.
 .signing-identity:
@@ -63,9 +75,20 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test .build/compare-test
+test: .build/test .build/compare-test test-agent
 	.build/test
 	.build/compare-test
+
+.build/exec-test: Tests/Exec.rs Makefile rust-toolchain.toml
+	mkdir -p .build
+	rustc --edition 2024 --test $< -o $@
+
+test-agent: agent .build/exec-test
+	.build/exec-test
+
+.build/agent-bench: Benchmarks/agent.rs Makefile rust-toolchain.toml
+	mkdir -p .build
+	rustc --edition 2024 -O $< -o $@
 
 bench: .build/reference .build/test
 	.build/reference
@@ -98,4 +121,4 @@ sanitize: .build/engine.a
 check-app: $(CHECK_BIN)
 	$<
 
-.PHONY: all test sanitize bench check-app
+.PHONY: all agent test test-agent sanitize bench check-app

@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#build-and-run">Get started</a> ·
+  <a href="#run-an-agent-without-a-terminal">Agent runner</a> ·
   <a href="#find-a-path-in-colored-output">Find a path</a> ·
   <a href="#agent-skill">Agent skill</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -43,6 +44,28 @@ Launch the bundle with Finder or `open` so macOS registers it. To install, run `
 
 Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
 
+### Run an agent without a terminal
+
+For a tool that accepts an executable and arguments, launch it directly in the agent runner. When an integration needs a JTerm entry point for a background command, use [`jterm-exec`](Tools/Exec.rs). It replaces itself with the requested executable via `execv`. It opens no window or PTY and never parses, renders or saves the output.
+
+```sh
+make -j4 agent
+.build/jterm-exec /usr/bin/grep -nF literal_pattern Engine.rs > .build/matches.txt
+```
+
+Use an absolute path to a trusted executable and pass each argument separately. The target inherits the same PID, working directory, environment, sandbox and open streams. Supply pipes for noninteractive work. A terminal already attached to a stream stays attached. The launcher does no PATH search or shell expansion. A missing or relative program argument returns 2. If launch fails, a missing path returns 127 and other errors return 126. Once launched, the program determines status and signals.
+
+For repeated reads, pass [JUtils’s stdio worker](https://github.com/JudeMurphy/JUtils) as the executable. Set `JUTILS_AGENT` to its absolute path. Try these two requests from this checkout.
+
+```sh
+LC_ALL=C .build/jterm-exec "$JUTILS_AGENT" <<'REQUESTS'
+{"id":1,"reads":[["head","-n","1","Engine.rs"],["wc","-l","Engine.rs"]]}
+{"id":2,"reads":[["head","-n","1","Makefile"]]}
+REQUESTS
+```
+
+In a client, launch once, write and flush one JSON line, read one reply, then repeat. Close stdin to finish and check the exit status. Keep each worker inside one approved session and project. Check every operation against the agent’s permissions. Never grant unrestricted approval to a launcher. To opt out, remove the project’s launcher reference. No shell or agent settings change during the build.
+
 ### Find a path in colored output
 
 Open a fresh tab with **⌘T** so there are no earlier matches. Run this command to change color between `src/` and `lib.rs`.
@@ -57,7 +80,7 @@ Find ignores case and searches one display row at a time. If a path wraps, searc
 
 ## Agent skill
 
-The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code open a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) to run scripts and capture status, and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files. The [agent command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) helps you choose the right tool for each task.
+The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code choose between an [agent runner](#run-an-agent-without-a-terminal) and a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) for scripts and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files. The [agent command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) covers all three tools.
 
 | Agent | Example prompt |
 | --- | --- |
@@ -84,7 +107,7 @@ JUtils prints the excerpt with its original line numbers. Look for `literal_patt
 
 **Apple M4 MacBook Air** · 10 cores · 24 GiB · macOS 26.6.2 · December 25, 2026
 
-JTerm results are medians of four runs per workload using the ARM64 slice of the universal build.
+These measurements use the ARM64 slices of the universal builds. Interactive results use the median of four sessions per workload.
 
 ### Terminal output and response
 
@@ -104,6 +127,36 @@ The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [ea
 | Parse the same 24.5 MiB in memory | 22.27 ms |
 
 Each session measured 101 idle cursor replies. The p95 value is the median of the four session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
+
+### Agent launch costs
+
+The [Rust runner](Benchmarks/agent.rs) timed the same commands through five launch routes. The system tools came from macOS 26.6.2 (25G83), including Zsh 5.9 and Bash 3.2.57 as `/bin/sh`. The [results](Benchmarks/agent.csv) include all widths, latency, CPU time, utilization and peak RSS. Values here are completed commands per second. Higher is better.
+
+| Task | Jobs | Direct | jterm-exec | macOS env | Zsh | macOS script |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Launch true | 1 | 1041.2 | 438.5 | 518.9 | 280.5 | 362.9 |
+| Launch true | 8 | 1873.4 | 1085.4 | 1453.7 | 930.3 | 75.5 |
+| Launch true | 16 | 3524.4 | 1834.7 | 1951.1 | 1425.5 | — |
+| Launch true | 30 | 3718.3 | 2317.1 | 2561.7 | 1694.3 | — |
+| Inspect source | 1 | 183.7 | 153.7 | 159.2 | 139.6 | 143.2 |
+| Inspect source | 8 | 716.8 | 596.6 | 608.3 | 552.9 | 128.4 |
+| Inspect source | 16 | 640.4 | 610.4 | 638.8 | 574.6 | — |
+| Inspect source | 30 | 820.8 | 695.3 | 722.7 | 640.7 | — |
+| Read 960 KiB | 1 | 894.2 | 446.7 | 511.4 | 295.0 | 123.4 |
+| Read 960 KiB | 8 | 3267.7 | 1839.4 | 2005.7 | 1302.4 | 113.4 |
+| Read 960 KiB | 16 | 3371.5 | 1813.3 | 2195.5 | 1504.2 | — |
+| Read 960 KiB | 30 | 3615.4 | 2137.7 | 2401.2 | 1642.0 | — |
+
+Direct execution was fastest throughout. On the 960 KiB stream, `jterm-exec` delivered **3.62× the throughput** of the PTY route at one job. At 30 jobs it reached **1.30× the throughput** of the Zsh wrapper, with **15.55 ms** p95 latency. The system `env` wrapper was faster. macOS `script` failed to open PTYs at 16 and 30 jobs on this Mac. The dashes omit those entire runs, including any successful launches.
+
+```sh
+make -j4 agent .build/agent-bench
+.build/agent-bench > .build/agent.csv
+```
+
+The driver runs `/usr/bin/true`, a shell script that checks `Engine.rs` and extracts one function signature with grep and sed, and `/bin/cat` on 32,768 colored progress records. Carriage returns keep the bytes identical through the PTY. The alternatives invoke the program directly, through `/usr/bin/env`, with `/bin/zsh -f -c 'exec "$@"' runner` or via `/usr/bin/script -q /dev/null`. Only `script` creates a PTY. No route opens a GUI.
+
+After one warm-up per route and width, the driver rotates launch order for 25 batches at one job and 10 at higher widths. System caches stay warm. Each batch spans the first launch through the last child’s exit and stdout collection. Every sample must return success and identical bytes. Rates divide completions by total batch wall time. p95 uses nearest rank. The driver uses `wait4` for CPU and peak resident memory of individual children. Busy cores divide charged CPU seconds by wall seconds. This excludes the driver’s own CPU time.
 
 ### Search and scrollback
 
@@ -287,11 +340,14 @@ When refreshing results, replace the headline, chart and tables together. Show o
 | --- | --- |
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the existing bundle on packaging failure |
 | `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history, resizing and benchmark calculations |
+| `make test-agent` | Launcher arguments, binary streams, working directory, environment, closed input, signals, status, launch errors and 32 concurrent clients |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
 | `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |
 
 The universal build reported **zero leaked bytes** at engine exit, across 30 window lifecycles and in the full test process with Apple Development signing. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [leak reports](Verification.md#leak-retest) for the scope of these results.
+
+The [launcher tests](Tests/Exec.rs) include an optional integration check. After `make test-agent`, set `JBASH` and `JUTILS_AGENT` to absolute paths of trusted builds, then run `JBASH="$JBASH" JUTILS_AGENT="$JUTILS_AGENT" .build/exec-test --ignored` to check two round trips through one process.
 
 The [engine tests](Tests.c) compare batched and ordinary parsing cell by cell, including blank lines, cursor controls and repeated characters. The [app test](Tests/AppTests.m) checks Find across styled text, wide characters and combining marks, verifies concealed text stays hidden, and checks the last 3,193 lines of an 8,192-line shell burst in order.
 
