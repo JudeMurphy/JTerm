@@ -136,6 +136,7 @@ static void runChecks(App *app) {
         [log setString:@""];
         for (int j=0; j<HistoryLimit+200; j++) {
             if (j==512) [log appendString:@"fresh NEEDLE\r\n"];
+            else if (j%5==0) [log appendString:@"\033[1;32mPASS\033[0m test\r\n"];
             else if (j%7==0) [log appendString:@"café 日本語 Δοκιμή →\r\n"];
             else if (j%11==0) [log appendString:@"e\u0301\033[8mhidden\033[0m😀\r\n"];
             else [log appendString:@"new row\r\n"];
@@ -187,6 +188,11 @@ static void runChecks(App *app) {
             compared++;
         }
         assert(compared>100);
+        const char colored[] = "\033[1;32mPASS\033[0m test";
+        assert(plain_row(colored,sizeof colored-1,direct,cols)==cols);
+        assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
+        const char hidden[] = "\033[1;008msecret\033[0m";
+        assert(!plain_row(hidden,sizeof hidden-1,direct,cols));
         terminalResize(t,t->rows,5);
         assert(![view.history containsString:@"fresh NEEDLE"]);
         terminalResize(t,t->rows,cols);

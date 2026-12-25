@@ -309,7 +309,7 @@ static NSUInteger cellText(Terminal *t, int row, int lo, int hi, unichar *text, 
     return n;
 }
 
-static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, int *map) {
+static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, int *map, BOOL cache) {
     Line *saved = !lo && hi == t->cols && hi > 0 && hi <= 512 ? terminalHistoryLine(t,row) : NULL;
     if (saved && !map && saved->textCols == hi) {
         memcpy(text,saved->text,saved->textLen*sizeof(*text));
@@ -318,8 +318,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     NSUInteger n = saved && !map && saved->encoded && saved->cols == hi ?
         plain_row(saved->cells,saved->encoded,text,hi) : 0;
     if (!n) n = cellText(t,row,lo,hi,text,map);
-    // Cap retained UTF-16 text at 1 KiB per history slot. Never cache the live screen.
-    if (saved && n && n <= 512 && saved->textCols != hi) {
+    // Find keeps up to 1 KiB per saved row. History exports already retain the joined text.
+    if (cache && saved && n && n <= 512 && saved->textCols != hi) {
         if (saved->textCapacity < n) {
             void *p = realloc(saved->text,n*sizeof(*text));
             if (!p) return n;
@@ -334,6 +334,10 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 }
 
 - (NSString *)textInRange:(NSRange)range {
+    return [self textInRange:range cacheRows:YES];
+}
+
+- (NSString *)textInRange:(NSRange)range cacheRows:(BOOL)cache {
     NSMutableString *text = [NSMutableString string];
     NSUInteger rowCapacity = VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1, used = 0;
     unichar buffer[MAX(4096,rowCapacity)];
@@ -342,7 +346,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         int lo = i%_t->cols;
         int hi = MIN((NSUInteger)_t->cols,lo+NSMaxRange(range)-i);
         unichar *line = buffer+used;
-        NSUInteger n = rowText(_t,row,lo,hi,line,NULL);
+        NSUInteger n = rowText(_t,row,lo,hi,line,NULL,cache);
         while (n && line[n-1]==' ') n--;
         i += hi-lo;
         if (i < NSMaxRange(range)) {
@@ -526,7 +530,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     // Only immutable saved rows are reusable. Re-read the join and live cells every time.
     NSString *prefix = _historyText;
     if (!prefix) {
-        prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols)];
+        prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols) cacheRows:NO];
         if (prefix.length <= 1024*1024) _historyText = prefix;
     }
     NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
@@ -608,7 +612,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         }
         int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
         unichar chars[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
-        NSUInteger n = rowText(_t,row,lo,hi,chars,saved ? NULL : map);
+        NSUInteger n = rowText(_t,row,lo,hi,chars,saved ? NULL : map,YES);
         // Foundation handles Unicode case folding and confirms every candidate.
         if (firstChar < 128) {
             NSUInteger j = 0;
@@ -625,7 +629,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
             continue;
         }
         // Only a confirmed hit needs a UTF-16 to terminal-column map.
-        if (saved) rowText(_t,row,lo,hi,chars,map);
+        if (saved) rowText(_t,row,lo,hi,chars,map,YES);
         int left = map[match.location], right = map[NSMaxRange(match)-1];
         _selection = NSMakeRange(base+left,right-left+1);
         self.offset = _t->rows/2-row;

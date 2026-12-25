@@ -163,8 +163,8 @@ pub unsafe extern "C" fn scan_rows(
     }
 }
 
-/// Copy unstyled history without replaying a row through the terminal decoder.
-/// Return zero for complex glyphs, styling, controls or a width mismatch.
+/// Copy saved text without replaying a row through the terminal decoder.
+/// Return zero for complex glyphs, possible concealment, controls or a width mismatch.
 ///
 /// # Safety
 /// data spans len readable bytes. out spans cols disjoint, writable UTF-16 units.
@@ -183,9 +183,33 @@ pub unsafe extern "C" fn plain_row(
     let text = unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u16>>(), cols) };
     let mut n = 0;
     let mut width = 0;
-    for c in line.chars() {
+    let mut chars = line.chars();
+    loop {
+        let rest = chars.as_str();
+        let run = ascii(rest.as_bytes());
+        if run > cols - width {
+            return 0;
+        }
+        for (slot, byte) in text[n..n + run].iter_mut().zip(rest.bytes()) {
+            slot.write(u16::from(byte));
+        }
+        n += run;
+        width += run;
+        chars = rest[run..].chars();
+        let Some(c) = chars.next() else { break };
         width += match c {
-            ' '..='~' => 1,
+            '\x1b' if chars.next() == Some('[') => {
+                // Saved rows have validated SGR. Defer any parameter containing
+                // 8 (including 08 and 008) so hidden text can never leak.
+                loop {
+                    match chars.next() {
+                        Some('m') => break,
+                        Some('0'..='7' | '9' | ';') => (),
+                        _ => return 0,
+                    }
+                }
+                continue;
+            }
             '\u{a0}'..='\u{fffd}' => {
                 let cp = c as u32;
                 if unsafe { vterm_unicode_is_combining(cp) } != 0 {

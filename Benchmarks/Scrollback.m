@@ -6,7 +6,7 @@
 #include <time.h>
 
 @implementation TerminalView (Benchmark)
-- (void)benchmark {
+- (void)benchmark:(BOOL)colored {
     static Terminal term;
     _t = &term;
     terminalInit(_t,29,104);
@@ -15,7 +15,7 @@
     for (int i=0; i<20; i++) {
         for (int j=0; j<256; j++) {
             char *p = block+64*j;
-            int n = snprintf(p,62,"%05d %s ",i*256+j,prefix[j%3]);
+            int n = snprintf(p,62,"%05d %s ",i*256+j,prefix[colored ? 1 : j%3]);
             assert(n>0 && n<62);
             memset(p+n,'A'+j%26,62-n);
             memcpy(p+62,"\r\n",2);
@@ -24,6 +24,23 @@
     }
     terminalFeed(_t,"NeeDle",6);
     assert(_t->history==HistoryLimit);
+    if (colored) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        NSString *text = self.history;
+        uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+        // Check every cell of text after stopping the clock.
+        NSMutableString *expected = [NSMutableString string];
+        for (int i=20*256-HistoryLimit-28; i<20*256; i++) {
+            char fill[36] = {0};
+            memset(fill,'A'+(i%256)%26,35);
+            [expected appendFormat:@"%05d PASS test %s\n",i,fill];
+        }
+        [expected appendString:@"NeeDle"];
+        assert([text isEqual:expected]);
+        printf("%.4f\n",elapsed*1e-6);
+        terminalFree(_t);
+        return;
+    }
     _query = @"needle";
     puts("run,find_ms,history_ms");
     for (int i=0; i<=10; i++) @autoreleasepool {
@@ -42,9 +59,9 @@
 }
 @end
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [[[TerminalView alloc] initWithFrame:NSZeroRect] benchmark];
+        [[[TerminalView alloc] initWithFrame:NSZeroRect] benchmark:argc==2 && !strcmp(argv[1],"--color")];
     }
 }

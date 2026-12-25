@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def engine(build):
+def engine(build, color):
     parser = sp.check_output([build / "parser"], text=True).splitlines()
     output = sp.check_output([build / "scrollback"], text=True)
     runs = list(csv.DictReader(output.splitlines()))
@@ -18,6 +18,18 @@ def engine(build):
     for metric in ("find_ms", "history_ms"):
         yield float(runs[0][metric])
         yield round(median(float(row[metric]) for row in runs[1:]), 5)
+    if color:
+        yield float(sp.check_output([build / "scrollback", "--color"], text=True))
+
+
+def resources(rows):
+    # macOS may deny process accounting even when the timing probe succeeds.
+    start = next(r["cpu_total_ms"] for r in rows if r["stage"] == "p95")
+    end, peak = rows[-1]["cpu_total_ms"], rows[-1]["lifetime_peak_bytes"]
+    if not (start and end and peak):
+        print("Missing terminal process statistics, leaving unavailable fields blank", file=sys.stderr)
+    return (round(float(end) - float(start), 4) if start and end else None,
+            int(peak) if peak else None)
 
 
 def terminal(build):
@@ -43,16 +55,20 @@ def terminal(build):
         yield round(sum(float(r["elapsed_ms"]) for r in timed), 4)
         yield next(r["elapsed_ms"] for r in rows if r["stage"] == "median")
         yield next(r["elapsed_ms"] for r in rows if r["stage"] == "p95")
+        yield from resources(rows)
 
 
 if __name__ == "__main__":
     old = Path(sys.argv[1])
     current = Path(".build")
+    color = "--color" in sys.argv[2:]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["pair", "build", "parser_ms", "first_find_ms", "repeat_find_ms",
-                  "first_history_ms", "repeat_history_ms", "pty_ms", "cursor_ms", "p95_ms"])
+                  "first_history_ms", "repeat_history_ms",
+                  *(["first_color_ms"] if color else []), "pty_ms", "cursor_ms", "p95_ms",
+                  "burst_cpu_ms", "peak_bytes"])
     for i in range(4):
         for path in ([current, old] if i % 2 else [old, current]):
             out.writerow([i + 1, "previous" if path == old else "universal",
-                          *engine(path), *terminal(path)])
+                          *engine(path, color), *terminal(path)])
             sys.stdout.flush()
