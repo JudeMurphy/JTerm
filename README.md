@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#build-and-run">Get started</a> ·
+  <a href="#agent-skill">Agent skill</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="#performance">Benchmarks</a> ·
   <a href="#reliability-and-limits">Verify</a>
@@ -33,6 +34,17 @@ The default build uses an ad hoc signature. For the [tested signing setup](Verif
 Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy. To roll back, quit the app and restore your saved bundle.
 
 Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
+
+## Agent skill
+
+The [JTerm skill](.agents/skills/jterm/SKILL.md) helps Codex and Claude Code open a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash#agent-skill) to run scripts and capture status, and [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to inspect saved files.
+
+| Agent | Example prompt |
+| --- | --- |
+| Codex | `$jterm Open this project in a fresh JTerm window and verify its working directory.` |
+| Claude Code | `/jterm Show me how to scroll through a build log while watching new output in the same session.` |
+
+Both agents share one skill in this checkout. To adopt it elsewhere, copy the [skill folder](.agents/skills/jterm) into the project's `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. For both, keep the Codex copy and the relative link `.claude/skills/jterm` → `../../.agents/skills/jterm`. Install JTerm separately. Remove the project skill entries to opt out.
 
 ### Use JBash and JUtils for a single command
 
@@ -158,7 +170,7 @@ tell application "JTerm"
 end tell
 ```
 
-The [scripting dictionary](JTerm.sdef) exposes windows, tabs, the selected tab, titles, working directories, foreground process, busy state, visible text and history. `do script` returns a tab reference immediately. The command may still be running.
+The [scripting dictionary](JTerm.sdef) exposes windows, tabs, the selected tab, titles, working directories, busy state, visible text and history. Use **⌘I** to check the foreground process. Reading `processes` through AppleScript can return error −10000. `do script` returns a tab reference immediately. The command may still be running.
 
 With an explicit target, `do script "pwd" in front window` sends text and Return to the selected tab’s foreground program. Only grant automation access to apps you trust.
 

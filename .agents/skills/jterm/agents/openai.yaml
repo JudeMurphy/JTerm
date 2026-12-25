@@ -1,0 +1,3 @@
+interface:
+  display_name: "JTerm"
+  short_description: "Open and inspect visible macOS terminal sessions"
