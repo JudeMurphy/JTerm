@@ -70,6 +70,26 @@ pub unsafe extern "C" fn ascii_run(data: *const u8, len: usize) -> usize {
     ascii(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
+/// Necessary ASCII characters for a match, ignoring case and cell padding.
+/// SGR bytes can only add candidates. Unicode always needs Foundation.
+///
+/// # Safety
+/// data spans len readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
+    let mut mask = 0;
+    for &b in unsafe { core::slice::from_raw_parts(data, len) } {
+        if !b.is_ascii() {
+            return u64::MAX;
+        }
+        if b > b' ' {
+            // Drop the ASCII case bit. Punctuation collisions are harmless.
+            mask |= 1 << ((b & 31) | ((b & 64) >> 1));
+        }
+    }
+    mask
+}
+
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
 fn simple_line(bytes: &[u8]) -> Option<usize> {
     let (mut text, mut styled) = (false, false);

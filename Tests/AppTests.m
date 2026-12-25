@@ -169,11 +169,17 @@ static void runChecks(App *app) {
         match = [[view valueForKey:@"selection"] rangeValue];
         assert([[view textInRange:match] isEqual:@"visibleB"] && match.location<HistoryLimit*cols);
         NSRange all = NSMakeRange((HistoryLimit-t->history)*cols,(t->history+t->rows)*cols);
-        assert([view.history isEqual:[view textInRange:all]]);
+        assert([[view textInRange:all] isEqual:[view textInRange:all cacheRows:YES]]);
+        [view selectAll:nil];
+        assert(NSEqualRanges([[view valueForKey:@"selection"] rangeValue],all));
+        terminalFeed(t,"edited",6);
+        assert([[view textInRange:all] containsString:@"edited"]);
+        NSRange partial = NSMakeRange(all.location+3,all.length-5);
+        assert([[view textInRange:partial] isEqual:[view textInRange:partial cacheRows:NO]]);
         terminalFeed(t,"\033[?1049hALT",11);
         assert([view.history containsString:@"ALT"] && ![view.history containsString:@"visibleB"]);
         terminalFeed(t,"\033[?1049l",8);
-        assert([view.history isEqual:[view textInRange:all]]);
+        assert([[view textInRange:all] isEqual:[view textInRange:all cacheRows:YES]]);
         // Check the direct Rust path against libvterm's column map for every saved row.
         unichar direct[VTERM_MAX_CHARS_PER_CELL*2*cols], replay[sizeof direct/sizeof *direct];
         int map[sizeof direct/sizeof *direct];
@@ -190,6 +196,14 @@ static void runChecks(App *app) {
         assert(compared>100);
         const char colored[] = "\033[1;32mPASS\033[0m test";
         assert(plain_row(colored,sizeof colored-1,direct,cols)==cols);
+        uint64_t mask = search_mask(colored,sizeof colored-1);
+        uint64_t needed = search_mask("pass TEST  ",11);
+        assert((mask&needed)==needed && !(mask&search_mask("z",1)));
+        assert(search_mask("日本語",9)==UINT64_MAX);
+        for (unsigned char c='A'; c<='Z'; c++) {
+            unsigned char lower=c+32;
+            assert(search_mask(&c,1) && search_mask(&c,1)==search_mask(&lower,1));
+        }
         assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
         const char hidden[] = "\033[1;008msecret\033[0m";
         assert(!plain_row(hidden,sizeof hidden-1,direct,cols));

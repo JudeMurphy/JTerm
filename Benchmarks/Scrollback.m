@@ -6,7 +6,10 @@
 #include <time.h>
 
 @implementation TerminalView (Benchmark)
-- (void)benchmark:(BOOL)colored {
+- (void)benchmark:(const char *)mode {
+    BOOL selection = !strcmp(mode,"--selection");
+    BOOL find = !strcmp(mode,"--search");
+    BOOL colored = selection || find || !strcmp(mode,"--color");
     static Terminal term;
     _t = &term;
     terminalInit(_t,29,104);
@@ -22,11 +25,23 @@
         }
         terminalFeed(_t,block,sizeof block);
     }
+    if (find) {
+        terminalFeed(_t,"test FAILED",11);
+        _query = @"test failed";
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        [self findPrevious:NO];
+        uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+        assert([[self textInRange:_selection] isEqual:@"test FAILED"]);
+        printf("%.4f\n",elapsed*1e-6);
+        terminalFree(_t);
+        return;
+    }
     terminalFeed(_t,"NeeDle",6);
     assert(_t->history==HistoryLimit);
     if (colored) {
+        if (selection) [self selectAll:nil];
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        NSString *text = self.history;
+        NSString *text = selection ? [self textInRange:_selection] : self.history;
         uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
         // Check every cell of text after stopping the clock.
         NSMutableString *expected = [NSMutableString string];
@@ -38,6 +53,17 @@
         [expected appendString:@"NeeDle"];
         assert([text isEqual:expected]);
         printf("%.4f\n",elapsed*1e-6);
+        if (selection) {
+            for (int i=0; i<10; i++) @autoreleasepool {
+                terminalFeed(_t,"!",1);
+                [expected appendString:@"!"];
+                start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                NSString *current = [self textInRange:_selection];
+                elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+                assert([current isEqual:expected]);
+                printf("%.4f\n",elapsed*1e-6);
+            }
+        }
         terminalFree(_t);
         return;
     }
@@ -62,6 +88,6 @@
 int main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [[[TerminalView alloc] initWithFrame:NSZeroRect] benchmark:argc==2 && !strcmp(argv[1],"--color")];
+        [[[TerminalView alloc] initWithFrame:NSZeroRect] benchmark:argc==2 ? argv[1] : ""];
     }
 }

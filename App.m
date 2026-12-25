@@ -284,6 +284,7 @@ static VTermModifier modifiers(NSEvent *e) {
     }
 }
 
+extern uint64_t search_mask(const void *, size_t);
 extern size_t plain_row(const void *, size_t, unichar *, size_t);
 
 // Find indexes UTF-16 units, while selections use terminal columns.
@@ -333,7 +334,13 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     return n;
 }
 
+- (NSRange)allRows {
+    int history = _t->alternate ? 0 : _t->history;
+    return NSMakeRange((HistoryLimit-history)*_t->cols,(_t->rows+history)*_t->cols);
+}
+
 - (NSString *)textInRange:(NSRange)range {
+    if (NSEqualRanges(range,self.allRows)) return self.history;
     return [self textInRange:range cacheRows:YES];
 }
 
@@ -368,8 +375,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
 }
 - (void)selectAll:(id)sender {
-    int history = _t->alternate ? 0 : _t->history;
-    _selection = NSMakeRange((HistoryLimit-history)*_t->cols,(_t->rows+history)*_t->cols);
+    _selection = self.allRows;
     self.needsDisplay = YES;
 }
 - (void)paste:(id)sender {
@@ -523,9 +529,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     int history = _t->alternate ? 0 : _t->history;
     int cols = _t->cols;
     NSRange screen = NSMakeRange(HistoryLimit*cols,_t->rows*cols);
-    if (!history) return [self textInRange:screen];
-    if (history*cols > 1024*1024)
-        return [self textInRange:NSMakeRange((HistoryLimit-history)*cols,(history+_t->rows)*cols)];
+    if (!history || history*cols > 1024*1024)
+        return [self textInRange:self.allRows cacheRows:YES];
 
     // Only immutable saved rows are reusable. Re-read the join and live cells every time.
     NSString *prefix = _historyText;
@@ -534,7 +539,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         if (prefix.length <= 1024*1024) _historyText = prefix;
     }
     NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
-    return [prefix stringByAppendingString:[join stringByAppendingString:[self textInRange:screen]]];
+    return [prefix stringByAppendingString:[join stringByAppendingString:[self textInRange:screen cacheRows:YES]]];
 }
 
 - (void)findText:(NSMenuItem *)sender {
@@ -588,6 +593,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         (previous ? _t->rows-1 : first);
     start = MAX(first,MIN(start,_t->rows-1));
     unichar firstChar = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? [_query characterAtIndex:0] : 128;
+    uint64_t required = firstChar<128 ? search_mask(_query.UTF8String,_query.length) : 0;
     for (int i=0; i<=count; i++) @autoreleasepool {
         int row = first + (start-first+count+(previous ? -i : i))%count;
         // A forward pass starting at the oldest row reached the screen without a hit.
@@ -600,15 +606,10 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         }
         Line *saved = !lo && hi == _t->cols ? terminalHistoryLine(_t,row) : NULL;
         if (saved && saved->missedSearch == _searchID) continue;
-        if (saved && saved->encoded && firstChar > ' ' && firstChar < 128) {
-            // Reject ASCII misses before replay. Styling can hide text or add spaces.
-            const unsigned char *bytes = saved->cells;
-            int j = 0;
-            while (j<saved->encoded && bytes[j]<128 && (bytes[j]|0x20)!=(firstChar|0x20)) j++;
-            if (j==saved->encoded) {
-                saved->missedSearch = _searchID;
-                continue;
-            }
+        if (saved && saved->encoded && required &&
+            (search_mask(saved->cells,saved->encoded)&required)!=required) {
+            saved->missedSearch = _searchID;
+            continue;
         }
         int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
         unichar chars[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];

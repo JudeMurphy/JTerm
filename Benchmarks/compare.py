@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def engine(build, color):
+def engine(build, color, workflows):
     parser = sp.check_output([build / "parser"], text=True).splitlines()
     output = sp.check_output([build / "scrollback"], text=True)
     runs = list(csv.DictReader(output.splitlines()))
@@ -20,6 +20,12 @@ def engine(build, color):
         yield round(median(float(row[metric]) for row in runs[1:]), 5)
     if color:
         yield float(sp.check_output([build / "scrollback", "--color"], text=True))
+    if workflows:
+        yield float(sp.check_output([build / "scrollback", "--search"], text=True))
+        times = sp.check_output([build / "scrollback", "--selection"], text=True).splitlines()
+        assert len(times) == 11
+        yield float(times[0])
+        yield round(median(map(float, times[1:])), 5)
 
 
 def resources(rows):
@@ -62,13 +68,16 @@ if __name__ == "__main__":
     old = Path(sys.argv[1])
     current = Path(".build")
     color = "--color" in sys.argv[2:]
+    workflows = "--workflows" in sys.argv[2:]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["pair", "build", "parser_ms", "first_find_ms", "repeat_find_ms",
                   "first_history_ms", "repeat_history_ms",
-                  *(["first_color_ms"] if color else []), "pty_ms", "cursor_ms", "p95_ms",
+                  *(["first_color_ms"] if color else []),
+                  *(["first_log_find_ms", "first_selection_ms", "repeat_selection_ms"] if workflows else []),
+                  "pty_ms", "cursor_ms", "p95_ms",
                   "burst_cpu_ms", "peak_bytes"])
     for i in range(4):
         for path in ([current, old] if i % 2 else [old, current]):
             out.writerow([i + 1, "previous" if path == old else "universal",
-                          *engine(path, color), *terminal(path)])
+                          *engine(path, color, workflows), *terminal(path)])
             sys.stdout.flush()

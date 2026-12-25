@@ -19,31 +19,38 @@
   <a href="#inside-jterm">Inside JTerm</a>
 </p>
 
-JTerm combines native windows, split views and searchable scrollback in one universal Mac app. On an M4 MacBook Air, extracting a colored build log with **4,096 saved rows** took **0.415 ms** on the first read, down from 1.350 ms.
+JTerm combines native windows, split views and searchable scrollback in one universal Mac app. On an M4 MacBook Air, JTerm found `test failed` in a colored build log with **4,096 saved rows in 0.435 ms**, down from 2.313 ms. Reading a full selection again after a live edit took **9.9 µs**.
 
 ## Performance
 
 ### Search, extraction and output
 
-**First extraction was 3.25× faster for a colored log and 2.49× faster for a mixed log after Find** than in [8a23865](https://github.com/JudeMurphy/JTerm/commit/8a23865). The colored log uses bold and green build results. The mixed log combines plain, colored and multilingual lines. Find searches for a case-insensitive hit on the last screen row. The table divides the previous measurement by the current one. A ratio below 1× means the current build took more time or memory.
+**5.32× faster first Find on the colored log.** Every saved row contains `PASS test`. The only `test FAILED` appears on the live screen. Rust rules out saved rows missing a required character. Foundation still checks every candidate for a case-insensitive match. The separate mixed log has plain, styled and multilingual rows.
 
-| Operation | 8a23865 | Current | Previous / current |
+**22.85× faster repeated Select All extraction.** Copy, Save and Print can reuse saved text when the selection spans the whole terminal. The benchmark edits the live line between reads and verifies every character. It times building the string, excluding the clipboard, file writes and print dialogs.
+
+The table compares [0d0f00c](https://github.com/JudeMurphy/JTerm/commit/0d0f00c) with this build. Ratios below 1× mean the current build took more time or memory.
+
+| Operation | 0d0f00c | Current | Previous / current |
 | --- | ---: | ---: | ---: |
-| First extraction of colored log | 1.350 ms | 0.415 ms | **3.25×** |
-| First Find in mixed log | 1.395 ms | 1.403 ms | 0.99× |
-| Repeat Find | 10.20 µs | 10.45 µs | 0.98× |
-| First mixed extraction after Find | 0.646 ms | 0.259 ms | 2.49× |
-| Repeat mixed extraction | 9.525 µs | 9.500 µs | 1.00× |
-| Parse 24.5 MiB in memory | 24.16 ms | 24.16 ms | 1.00× |
-| Send 24.5 MiB through the PTY | 196.90 ms | 205.58 ms | 0.96× |
-| Idle cursor reply | 31.06 µs | 30.79 µs | 1.01× |
-| Idle cursor reply, p95 | 59.40 µs | 48.88 µs | 1.22× |
-| Terminal CPU during burst test | 365.86 ms | 379.18 ms | 0.96× |
-| Peak terminal memory footprint | 111.88 MiB | 109.77 MiB | 1.02× |
+| First Find for `test failed` | 2.313 ms | 0.435 ms | **5.32×** |
+| First Select All extraction | 0.513 ms | 0.433 ms | 1.18× |
+| Repeat extraction after a live edit | 226.23 µs | 9.90 µs | **22.85×** |
+| First extraction of colored log | 0.422 ms | 0.431 ms | 0.98× |
+| First Find in mixed log | 1.420 ms | 1.388 ms | 1.02× |
+| Repeat Find | 10.55 µs | 10.60 µs | 1.00× |
+| First mixed extraction after Find | 0.266 ms | 0.263 ms | 1.01× |
+| Repeat mixed extraction | 9.650 µs | 9.850 µs | 0.98× |
+| Parse 24.5 MiB in memory | 22.64 ms | 24.66 ms | 0.92× |
+| Send 24.5 MiB through the PTY | 246.18 ms | 198.28 ms | 1.24× |
+| Idle cursor reply | 67.67 µs | 30.10 µs | 2.25× |
+| Idle cursor reply, p95 | 81.04 µs | 53.44 µs | 1.52× |
+| Terminal CPU during burst test | 426.74 ms | 344.96 ms | 1.24× |
+| Peak terminal memory footprint | 104.84 MiB | 110.72 MiB | 0.95× |
 
-Parsing and repeated extraction were essentially unchanged. The terminal output test took 4.4% longer, with totals ranging from 164 to 238 ms before and 185 to 228 ms after. Find also ran slightly slower in this sample. The 3× gain applies to colored text extraction.
+The parser-only test took 9% longer. Both parser executables had identical ARM64 machine code in their text sections. Peak footprint grew by about 6 MiB. PTY time fell in all four pairs, but individual sessions varied from 181 to 257 ms and the PTY reader is unchanged. Treat the output and cursor timings as observations. The largest gains were specific to search and repeated selection.
 
-Results are medians from four alternating pairs of fresh processes at 104 × 29 on a 10-core Apple M4 with 24 GiB and macOS 26.6.2. The PTY timer stops at the terminal’s cursor reply and excludes display latency. CPU time includes warm-ups and draws. Peak memory is the terminal process’s lifetime peak footprint. Cursor p95 is the median of four per-session percentiles. [Inspect all eight sessions](Benchmarks/colored.csv) or [reproduce the comparison](Verification.md#reproduce-the-paired-run).
+Results are medians from four alternating pairs of fresh processes at 104 × 29 on a 10-core Apple M4 with 24 GiB and macOS 26.6.2. The PTY timer stops at the terminal’s cursor reply and excludes display latency. CPU time includes warm-ups and draws. Peak memory is the terminal process’s lifetime peak footprint. Cursor p95 is the median of four per-session percentiles. [Inspect all eight sessions](Benchmarks/selection.csv) or [reproduce the comparison](Verification.md#reproduce-the-paired-run).
 
 ### Earlier five-terminal comparison
 
@@ -79,7 +86,7 @@ All five apps used a 104 × 29 grid on the same M4 Mac with 24 GB of memory and 
 
 ## Why JTerm is fast
 
-JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. Find can skip saved rows once a complete search has ruled them out for the same query. Rust copies printable spans directly and skips validated style codes when reading saved text. Rows that may conceal text or require complex glyph handling go through libvterm. History export keeps the joined text until the history changes and avoids storing a second copy of each row. Each view retains up to 1,048,576 UTF-16 units in addition to the 1 KiB per-row limit. JTerm always rereads the live screen and the line wrap where it joins the saved text. [Metal draws the visible grid in one call](#inside-jterm).
+JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. Find can skip saved rows once a complete search has ruled them out for the same query. Rust copies printable spans directly and skips validated style codes when reading saved text. Rows that may conceal text or require complex glyph handling go through libvterm. History export and Select All share the joined text until the history changes and avoid storing a second copy of each row. Each view retains up to 1,048,576 UTF-16 units in addition to the 1 KiB per-row limit. JTerm always rereads the live screen and the line wrap where it joins the saved text. [Metal draws the visible grid in one call](#inside-jterm).
 
 ## Build and run
 

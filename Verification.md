@@ -2,13 +2,15 @@
 
 ## Universal build on the M4 MacBook Air
 
-The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 24, 2026. No other hardware was exercised.
+The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-[Eight session measurements](Benchmarks/colored.csv) compare this build with [8a23865](https://github.com/JudeMurphy/JTerm/commit/8a23865fd6bd7533836e79ec37dd06efd542d64c). The [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [driver](Benchmarks/compare.py) alternates the order of each pair. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
+[Eight session measurements](Benchmarks/selection.csv) compare this build with [0d0f00c](https://github.com/JudeMurphy/JTerm/commit/0d0f00c7a5f5b5881b4ad176ed80c955a8fe36a6). The [colored log comparison](Benchmarks/colored.csv), [previous scrollback comparison](Benchmarks/history.csv) and [first universal comparison](Benchmarks/universal.csv) use older baselines. The [driver](Benchmarks/compare.py) alternates the order of each pair. It signs temporary copies under a separate bundle identifier and points the login shell at a private setup file. The original bundles and login files stay in place. Each session must finish all 21 bursts at 104 × 29 with 24.5 MiB written, or the driver fails.
 
 The in-memory tests launch fresh processes for each measurement. Parser timing is the sum of the three averages over ten repetitions after warming the parser. Find searches 4,096 saved rows followed by the screen for one case-insensitive hit on the last row. Text extraction immediately follows Find. The first extraction can benefit from rows visited by Find. Repeat columns are medians of the next ten calls per process. The README takes the median of the four process results for each build. Cursor columns are the median and p95 of 101 idle round trips within each session.
 
 A separate fresh process reads a colored log before any Find call. Each row has a five-digit index, a bold green PASS label and plain text. The benchmark compares the full extracted string with the expected text after stopping the timer. Both builds use the same [scrollback driver](Benchmarks/Scrollback.m). The copy step below updates only the benchmark in the older checkout.
+
+Two more processes use the colored grid. One searches for `test failed` on the last line after many `PASS test` lines. The other selects all rows, reads the text, then appends one live character before each of ten further reads. Each extraction must exactly match the independently generated reference. Only string extraction is timed. The parser-only ARM64 executable sections matched in this run. Compare them by running `otool -arch arm64 -s __TEXT __text "$file" | tail -n +2 | shasum -a 256` on each parser.
 
 The CPU column subtracts the terminal process’s cumulative CPU time before the first burst from its final sample. It includes warm-up bursts, timed bursts, drawing and the final pause. Peak bytes come from the lifetime peak physical footprint reported by macOS. Each terminal ran in its own process. If macOS denies process accounting, the driver warns and leaves those fields blank. All eight sessions here returned both measurements.
 
@@ -19,13 +21,17 @@ Install both Rust targets as described in the [README](README.md#build-and-run).
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput
 old=$(mktemp -d "$PWD/.build/old.XXXXXX")
-git archive 8a23865 | tar -xf - -C "$old"
+git archive 0d0f00c | tar -xf - -C "$old"
 cp Benchmarks/Scrollback.m "$old/Benchmarks/"
 make -C "$old" -j4 all .build/parser .build/scrollback
-python3 Benchmarks/compare.py "$old/.build" --color > .build/comparison.csv
+python3 Benchmarks/compare.py "$old/.build" --color --workflows > .build/comparison.csv
 ```
 
 ### PTY read experiments
+
+The [buffer trials](Benchmarks/read-sizes.csv) kept the queue at 256 KiB on 0d0f00c. A 128 KiB read lost all four pairs, taking 269.53 ms against 196.05 ms. A 32 KiB read won two pairs, with medians of 230.01 ms and 256.84 ms. JTerm keeps four slots of 64 KiB.
+
+To repeat those trials, make two additional archives of 0d0f00c. In `Session.m` change the 65,536-byte buffer and four semaphore slots to 32,768 and eight, or 131,072 and two. For the larger size, also increase the 1,025-entry offset arrays to 2,049 in both `Engine.rs` and `Terminal.c`. Build each variant with `make -j4 all` and use the alternating loop below with the original 64 KiB build as the control and those directories as the variants.
 
 The [additional PTY samples](Benchmarks/read-waits.csv) compare two changes to the read loop with the same build at the default 24 retries. Each comparison has its own four alternating pairs. The first removes retries on a temporarily empty PTY. The second allows 48 retries. Only bulk reads ending at a 1 KiB boundary are eligible. Each retry uses a short processor pause.
 
@@ -57,7 +63,7 @@ PY
 
 ### Checks
 
-The clean package test rebuilt and signed both architectures, then verified that packaging failures left the previous bundle intact. The engine and AppKit tests covered row replay, tabs, restoration, a full turn of the history ring, changing widths and 30 close cycles. They also checked repeated extraction after live text edits, a match moving into saved history, alternate screen transitions and clearing the ring. Full output was checked against an uncached range read. The direct text test compared accepted rows with libvterm’s UTF-16 output, including colored lines. The test also forced decoder fallback for a zero-padded concealment code. The sanitizer run instrumented the C engine and stress driver, with the optimized Rust library linked in. With Apple Development signing, the engine exit scan, 30-window lifecycle comparison and full GUI process scan each reported zero leaked bytes. The installed app was left untouched. A separate temporary JTerm session launched the universal JBash build on a real PTY. JUtils counted seven matching Info.plist lines, and a batch of sed, awk and sort commands returned the expected bytes.
+The clean package test rebuilt and signed both architectures, then verified that packaging failures left the previous bundle intact. The engine and AppKit tests covered row replay, tabs, restoration, a full turn of the history ring, changing widths and 30 close cycles. They also checked repeated extraction after live text edits, a match moving into saved history, alternate screen transitions and clearing the ring. A direct row-by-row read checked full and partial selections independently of the joined history. Tests checked letter case, padding, ANSI styling and the Unicode fallback in the Rust search filter. The direct text test compared accepted rows with libvterm’s UTF-16 output, including colored lines. The test also forced decoder fallback for a zero-padded concealment code. The sanitizer run instrumented the C engine and stress driver, with the optimized Rust library linked in. With Apple Development signing, the engine exit scan, 30-window lifecycle comparison and full GUI process scan each reported zero leaked bytes. The installed app was left untouched. A separate temporary JTerm session launched the universal JBash build on a real PTY. JUtils counted seven matching Info.plist lines, and a batch of sed, awk and sort commands returned the expected bytes.
 
 ---
 
