@@ -3,17 +3,20 @@
 </h1>
 
 <p align="center">
-  <a href="#build-and-run">Get started</a> ·
-  <a href="#run-an-agent-without-a-terminal">Agent runner</a> ·
-  <a href="#background-jobs">Background jobs</a> ·
-  <a href="#find-a-path-in-colored-output">Find a path</a> ·
-  <a href="#agent-skill">Agent skill</a> ·
+  <a href="#build-and-run">Install</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
-  <a href="#performance">Benchmarks</a> ·
-  <a href="#reliability-and-limits">Verify</a>
+  <a href="#agent-skill">Agent skill</a> ·
+  <a href="#performance">Benchmarks</a>
 </p>
 
-**JTerm is a native macOS terminal with a Rust engine for Intel and Apple Silicon.** Press **⌘D** to [watch a build and scroll back to the first error](#read-two-parts-of-one-log) in two views of one shell. Press **⌘F** to [find a path across color changes](#find-a-path-in-colored-output) or **⌘T** for a separate shell.
+**A native macOS terminal with a Rust engine.** Press **⌘D** to follow a build below while inspecting errors above, or [stream jobs](#background-jobs) without opening a window.
+
+![1.37× vs Ghostty. 24.5 MiB of output  ·  401,408 lines. JTerm processed 120.3 MiB/s, 1.35× Rio, 1.37× Ghostty, 2.26× kitty, 4.45× Apple Terminal. Separate runs on the same Mac. Four sessions each, one for Apple Terminal.](docs/images/compare.svg)
+
+**JTerm processed 401,408 lines in 203.70 ms** on the M4 MacBook Air. The test measures writes through the terminal’s cursor reply and excludes display latency. Rio and Ghostty responded faster on the [idle cursor test](#terminal-output-and-response).
+
+<details>
+<summary><strong>See the terminal test conditions and search times</strong></summary>
 
 | M4 MacBook Air | JTerm median | Test details |
 | --- | ---: | --- |
@@ -22,7 +25,11 @@
 | [Find `error` in multilingual output](#search-and-scrollback) | **0.578 ms** | First search, match on the last row |
 | [Navigate a mixed build log](#search-and-scrollback) | **0.286 ms** | Eight forward and eight backward searches |
 
-Only the throughput row compares terminals. They ran in separate sessions on the same Mac, timed through the cursor reply. The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the path test](#time-a-path-search) from the checkout.
+The [JTerm sessions](Benchmarks/pty-current.csv) and [competitor sessions](Benchmarks/earlier-terminals.csv) ran separately on the same Mac. The comparison uses four-session medians for JTerm, Rio 0.5.32, Ghostty 1.4.0 and kitty 0.51.1. Apple Terminal 2.15 had one reference run. Each app received the same 21 timed bursts on a 104 × 29 grid. [Review the conditions](Verification.md#test-conditions) or [repeat the benchmark](#reproduce-the-benchmarks).
+
+The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the path search](#time-a-path-search) from the checkout.
+
+</details>
 
 ## Build and run
 
@@ -137,9 +144,7 @@ These measurements use the ARM64 slices of the universal builds. Interactive res
 
 JTerm processed **401,408 lines in 203.70 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
 
-![For 24.5 MiB of terminal output, JTerm delivered 1.35× the throughput of Rio, 1.37× Ghostty, 2.26× kitty and 4.45× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
-
-The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. JTerm’s individual times ranged from 145.82 to 271.06 ms. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
+The [throughput comparison](docs/images/compare.svg) pairs [JTerm’s current runs](Benchmarks/pty-current.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. JTerm’s individual times ranged from 145.82 to 271.06 ms. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
 
 | Workload | Result |
 | --- | ---: |
@@ -150,11 +155,16 @@ The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [ea
 | Peak terminal memory footprint | 122.39 MiB |
 | Parse the same 24.5 MiB in memory | 22.27 ms |
 
-Each session measured 101 idle cursor replies. The p95 value is the median of the four session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
+![Rio 44.58 µs median, 85.00 µs p95. Ghostty 44.75 µs median, 88.98 µs p95. JTerm 47.17 µs median, 85.92 µs p95. Apple Terminal 137.63 µs median, 148.38 µs p95. kitty 237.48 µs median, 3540.52 µs p95. 101 probes per session. Four sessions per app except one for Apple Terminal.](docs/images/detail.svg)
+
+Each session measured 101 idle cursor replies. Each p95 value is the median of the available session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
 ### Agent launch costs
 
 The [Rust runner](Benchmarks/agent.rs) timed the same commands through five launch routes. The system tools came from macOS 26.6.2 (25G83), including Zsh 5.9 and Bash 3.2.57 as `/bin/sh`. The [results](Benchmarks/agent.csv) include all widths, latency, CPU time, utilization and peak RSS. Values here are completed commands per second. Higher is better.
+
+<details>
+<summary><strong>Compare all five launch routes at 1, 8, 16 and 30 jobs</strong></summary>
 
 | Task | Jobs | Direct | jterm-exec | macOS env | Zsh | macOS script |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -171,6 +181,8 @@ The [Rust runner](Benchmarks/agent.rs) timed the same commands through five laun
 | Read 960 KiB | 16 | 3371.5 | 1813.3 | 2195.5 | 1504.2 | — |
 | Read 960 KiB | 30 | 3615.4 | 2137.7 | 2401.2 | 1642.0 | — |
 
+</details>
+
 Direct execution was fastest throughout. On the 960 KiB stream, `jterm-exec` delivered **3.62× the throughput** of the PTY route at one job. At 30 jobs it reached **1.30× the throughput** of the Zsh wrapper, with **15.55 ms** p95 latency. The system `env` wrapper was faster. macOS `script` failed to open PTYs at 16 and 30 jobs on this Mac. The dashes omit those entire runs, including any successful launches.
 
 ```sh
@@ -183,6 +195,8 @@ The driver runs `/usr/bin/true`, a shell script that checks `Engine.rs` and extr
 After one warm-up per route and width, the driver rotates launch order for 25 batches at one job and 10 at higher widths. System caches stay warm. Each batch spans the first launch through the last child’s exit and stdout collection. Every sample must return success and identical bytes. Rates divide completions by total batch wall time. p95 uses nearest rank. The driver uses `wait4` for CPU and peak resident memory of individual children. Busy cores divide charged CPU seconds by wall seconds. This excludes the driver’s own CPU time.
 
 ### Background job throughput
+
+![JTerm at 100 requests. 8.70× vs macOS head. Runner + JCore 48,612 per second, macOS head 5,584 per second, Runner + head 5,263 per second.](docs/images/scale.svg)
 
 Each request read the first line of `Engine.rs` on the M4 above. **JCore handled 5.45× as many reads per second** as fresh macOS `/usr/bin/head -n 1 Engine.rs` processes at width 30. Launching the same program through the event runner cost throughput at every width. Prefer a direct launch for a single command.
 
@@ -208,6 +222,9 @@ JCORE="$JCORE" .build/jobs/release/examples/jobs
 
 Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find searches the retained history and the visible screen. Single searches find a match on the last row. The navigation test visits eight failures in the mixed log, then steps backward eight times. The build logs list numbered packages and versions. In the second build log, each package name contains `ro` and all the letters in `error`. The mixed log combines plain, colored and multilingual text.
 
+<details>
+<summary><strong>Inspect search and navigation timings</strong></summary>
+
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
 | Find `error` in a build log | 0.078 ms | — |
@@ -229,6 +246,8 @@ Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find se
 | Read the visible screen, edited on repeat | 7.40 µs | 2.70 µs |
 | Read a 1,024-row selection, unchanged on repeat | 0.114 ms | 16.25 ns |
 | Read a log with decomposed accents after Select All | 0.393 ms | 8.85 µs |
+
+</details>
 
 | Select All workload | Parse input | First read | Repeat read |
 | --- | ---: | ---: | ---: |
