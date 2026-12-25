@@ -13,8 +13,10 @@
     BOOL styled = !strcmp(mode,"--styled");
     BOOL emoji = !strcmp(mode,"--emoji");
     BOOL build = !strcmp(mode,"--build");
+    BOOL marker = !strcmp(mode,"--marker");
+    BOOL navigate = !strcmp(mode,"--navigate");
     BOOL selection = wide || rgb || styled || emoji || !strcmp(mode,"--selection");
-    BOOL find = build || !strcmp(mode,"--search");
+    BOOL find = build || marker || !strcmp(mode,"--search");
     BOOL colored = selection || find || !strcmp(mode,"--color");
     static Terminal term;
     _t = &term;
@@ -35,7 +37,8 @@
                 continue;
             }
             char *p = block+stride*j;
-            int n = snprintf(p,stride-2,"%05d %s ",i*256+j,prefix[colored ? 1 : j%3]);
+            const char *label = navigate && i%2==0 && j==29 ? "\033[31mFAILED\033[0m" : prefix[colored ? 1 : j%3];
+            int n = snprintf(p,stride-2,"%05d %s ",i*256+j,label);
             assert(n>0 && n<stride-2);
             memset(p+n,'A'+j%26,stride-2-n);
             memcpy(p+stride-2,"\r\n",2);
@@ -45,9 +48,9 @@
         feed += clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
     }
     if (find) {
-        NSString *last = build ? @"ERROR" : @"test FAILED";
-        terminalFeed(_t,last.UTF8String,last.length);
-        _query = build ? @"error" : @"test failed";
+        NSString *last = build ? @"ERROR" : marker ? @"❌" : @"test FAILED";
+        terminalFeed(_t,last.UTF8String,strlen(last.UTF8String));
+        _query = build ? @"error" : marker ? last : @"test failed";
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         [self findPrevious:NO];
         uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
@@ -58,6 +61,29 @@
     }
     terminalFeed(_t,"NeeDle",6);
     assert(_t->history==HistoryLimit);
+    if (navigate) {
+        _query = @"failed";
+        // Walk eight retained failures, then revisit all eight in reverse.
+        for (int run=0; run<=10; run++) @autoreleasepool {
+            [self followPrompt];
+            NSRange hits[16];
+            uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            for (int i=0; i<16; i++) {
+                [self findPrevious:i>=8];
+                hits[i] = _selection;
+            }
+            uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
+            for (int i=0; i<16; i++) {
+                int index = i<8 ? i : (22-i)%8;
+                NSRange expected = NSMakeRange((28+29+index*512)*104+6,6);
+                assert(NSEqualRanges(expected,hits[i]));
+                assert([[self textInRange:hits[i]] isEqual:@"FAILED"]);
+            }
+            printf("%.6f\n",elapsed*1e-6);
+        }
+        terminalFree(_t);
+        return;
+    }
     if (colored) {
         if (selection) [self selectAll:nil];
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -92,13 +118,16 @@
     puts("run,find_ms,history_ms");
     NSString *expected = nil;
     for (int i=0; i<=10; i++) @autoreleasepool {
-        [self followPrompt];
+        // Batch repeated Find too, resetting the starting selection for each call.
+        int reads = i ? 32 : 1;
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        [self findPrevious:NO];
+        for (int j=0; j<reads; j++) {
+            [self followPrompt];
+            [self findPrevious:NO];
+        }
         uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         assert([[self textInRange:_selection] isEqual:@"NeeDle"]);
         // Batch unchanged polls so each time spans multiple clock ticks.
-        int reads = i ? 32 : 1;
         NSString *text = nil;
         uint64_t begin = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         for (int j=0; j<reads; j++) text = self.history;
@@ -106,7 +135,7 @@
         if (!i) expected = [self textInRange:self.allRows cacheRows:NO];
         assert(text.length==224224 && [text hasSuffix:@"NeeDle"]);
         assert([text isEqual:expected]);
-        printf("%d,%.4f,%.6f\n",i,(end-start)*1e-6,(stop-begin)*1e-6/reads);
+        printf("%d,%.6f,%.6f\n",i,(end-start)*1e-6/reads,(stop-begin)*1e-6/reads);
     }
     terminalFree(_t);
 }

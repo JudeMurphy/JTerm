@@ -4,15 +4,57 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-### Search and history measurements
+### Find and navigation measurements
 
-[Four alternating pairs](Benchmarks/search.csv) compare the current build (`universal`) with [6b56521](https://github.com/JudeMurphy/JTerm/commit/6b56521) (`previous`) using the same benchmark source and compiler settings. The [four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. Competitor timings are from the [same payload and Mac](Benchmarks/earlier-terminals.csv) in a separate round.
+[Four alternating pairs](Benchmarks/navigation.csv) compare the current build (`universal`) with [ff1fbf0](https://github.com/JudeMurphy/JTerm/commit/ff1fbf0) (`previous`). Both builds used the same [benchmark source](Benchmarks/Scrollback.m), compiler settings and data. Each workload ran in a fresh process at 104 × 29 unless marked wide. The [four current PTY sessions](Benchmarks/pty-current.csv) ran separately. Competitor timings come from the [same payload and Mac](Benchmarks/earlier-terminals.csv) in a separate round.
+
+| In-process median | ff1fbf0 | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| First Find for `❌` after passing tests | 8,877.30 µs | 78.55 µs | 113.0× |
+| First Find for `needle` in a mixed log | 1,265.63 µs | 1,342.90 µs | 0.94× |
+| Repeat that search from the start | 10.389 µs | 0.07675 µs | 135.4× |
+| First pass through eight failures and back | 1,276.29 µs | 1,275.54 µs | 1.00× |
+| Repeat the same 16 navigation steps | 34.480 µs | 0.70875 µs | 48.6× |
+| Read mixed history after Find, first call | 234.73 µs | 255.83 µs | 0.92× |
+
+Ratios use unrounded medians. The first mixed-log search and subsequent first read were slower. The first navigation pass was effectively tied. The PTY session median was 239.48 ms, up from 215.60 ms in a separate round. The session ranges overlap. These runs do not isolate a change in PTY throughput.
+
+`--marker` searches for one visible failure symbol after 5,120 colored passing-test rows. Rust can exclude the saved ASCII rows before creating strings. It checks only the first query scalar and only for selected East Asian scripts and symbols. Any non-ASCII row remains eligible. Foundation confirms new matches.
+
+`--navigate` places one colored `FAILED` label every 512 lines in a multilingual log. Eight such labels remain in the ring. Each timed pass performs eight forward searches and eight backward searches. The driver checks every selected column, row and string after timing. The first pass builds the search history. Subsequent passes reuse observed steps while the output and query stay unchanged.
+
+Each process records a first time and, where applicable, the median of ten further samples. For mixed-log Find and history, each repeated sample averages 32 calls to reduce clock quantization. Each Find starts by clearing the selection and returning to the live prompt, inside the timer. Read timings exclude AppleScript, drawing and the clipboard. The README reports medians across four processes. All workloads and paired controls are in the CSV.
+
+### Current checks
+
+The ARM64 run passed `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh`. Both Rust files passed rustfmt and Clippy with warnings denied. The C sanitizer test completed 100,000 fragmented writes. The engine exit scan, 30-session comparison and GUI scan each found zero leaked bytes. Both architecture slices passed packaging and signature checks. Intel execution remains unverified.
+
+The app test compared each scalar covered by the new filter with Foundation’s case folding, canonical decomposition and case-insensitive search of printable ASCII. It also tested the fallback for Kelvin sign, long s, sharp s, ligatures, combining accents, variation selectors and malformed encoded input. Search tests covered overlapping hits, partial selections, both directions, eviction after 32 steps, both panes, changed output, resets, alternate screens, query changes, resizing and history rollover.
+
+### Reproduce the current measurements
+
+```sh
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
+old=$(mktemp -d "$PWD/.build/old.XXXXXX")
+git archive ff1fbf0 | tar -xf - -C "$old"
+cp Benchmarks/Scrollback.m "$old/Benchmarks/"
+make -C "$old" -j4 .build/parser .build/scrollback
+.build/compare "$old/.build" --engine > .build/navigation.csv
+for run in 1 2 3 4; do
+    printf '%s,' "$run"
+    .build/compare .build --pty
+done
+```
+
+### Earlier search and history measurements
+
+[Four alternating pairs](Benchmarks/search.csv) compare ff1fbf0 (`universal`) with [6b56521](https://github.com/JudeMurphy/JTerm/commit/6b56521) (`previous`) using the same benchmark source and compiler settings. The [four PTY sessions](Benchmarks/pty-search.csv) ran separately on ff1fbf0.
 
 The first mixed-log history read follows Find. Each repeat times 32 consecutive reads of unchanged output and reports elapsed time per call. This batches short intervals to reduce clock quantization. The benchmark checks the final string of each batch against a separate extraction after timing. These are in-process calls. A client requesting the string over AppleScript also pays for serialization and transport. The other repeat tests retain one call per interval. Every Select All repeat includes a new character on the screen before timing starts.
 
 `--build` searches for `error` at the end of a build log with numbered package names and versions. `--emoji` checks a colored test log with two supplementary Unicode symbols per row. Both use 5,120 rows on a 104 × 29 grid. The other modes follow the workloads described below.
 
-| In-process median | 6b56521 | Current | Speedup |
+| In-process median | 6b56521 | ff1fbf0 | Speedup |
 | --- | ---: | ---: | ---: |
 | Read mixed history after Find, first call | 263.33 µs | 263.25 µs | 1.00× |
 | Read the same unchanged history again | 9.661 µs | 0.017 µs | 568× |
@@ -24,13 +66,15 @@ The first mixed-log history read follows Find. Each repeat times 32 consecutive 
 
 Ratios use unrounded medians. The largest gain comes from returning an immutable snapshot of 224,224 UTF-16 units. Every new input chunk invalidates that snapshot. The first read after Find was essentially tied, and individual mixed-log searches and some styled-log measurements were slower. The CSV includes every timed workload and both builds.
 
-### Checks on this build
+### Checks on ff1fbf0
 
 `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed on this Mac. Both Rust files passed rustfmt and Clippy with warnings denied. The sanitizer run covered the C engine and 100,000 fragmented writes with the optimized Rust library linked in. The engine exit scan, 30-session comparison and final GUI scan each reported zero leaked bytes. The packaging test checked both slices and verified that failed rebuilds preserved the prior bundle.
 
 The app tests checked edits in place, screen resets, alternate screens and both panes before a view notification arrived. They also checked that a large saved prefix prevented snapshot retention, and covered ANSI splits across vector boundaries, hidden cells, Unicode, padding, resizes and scrolling through a full ring.
 
 ### Reproduce the search and history measurements
+
+Start from ff1fbf0 for the earlier benchmark and its driver.
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare

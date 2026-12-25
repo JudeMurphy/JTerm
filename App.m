@@ -6,6 +6,12 @@
 static const CGFloat PaddingX = 16, PaddingY = 12;
 static const NSUInteger HistoryTextLimit = 1024*1024;
 
+typedef struct {
+    NSRange from, to;
+    BOOL previous;
+} FindStep;
+enum { FindStepLimit = 32 };
+
 static BOOL confirmClose(void) {
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Close the active session?";
@@ -44,6 +50,8 @@ static VTermModifier modifiers(NSEvent *e) {
     uint64_t _searchID, _historyRevision, _screenRevision;
     NSString *_historyText, *_historySnapshot;
     BOOL _historyMiss;
+    FindStep _steps[FindStepLimit];
+    unsigned _stepCount, _stepHead;
     NSSearchField *_findField;
     NSMutableIndexSet *_marks;
     unsigned long long _scrolled;
@@ -132,7 +140,6 @@ static VTermModifier modifiers(NSEvent *e) {
 - (void)followPrompt {
     _selection = NSMakeRange(0,0);
     self.offset = 0;
-    self.needsDisplay = YES;
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -286,12 +293,21 @@ static VTermModifier modifiers(NSEvent *e) {
 }
 
 extern uint64_t search_mask(const void *, size_t);
+extern bool requires_unicode(const void *, size_t);
+extern bool ascii_row(const void *, size_t);
 extern bool search_candidate(const void *, size_t, uint8_t, uint8_t, uint64_t);
 extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
 static bool cellCandidate(Line *line, uint8_t lead, uint8_t second) {
     if (lead<=' ' || second<=' ') return true;
+    if (lead==128) {
+        for (int i=0; i<line->cols; i++) {
+            const uint32_t *chars = vterm_row_chars(line->cells,i);
+            if (chars && (chars[0]>=128 || (chars[0] && chars[1]))) return true;
+        }
+        return false;
+    }
     unsigned prior = 0;
     for (int i=0; i<line->cols; i++) {
         const uint32_t *chars = vterm_row_chars(line->cells,i);
@@ -461,6 +477,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     if (_screenRevision == _t->screenRevision && _historyRevision == _t->historyRevision) return;
     _screenRevision = _t->screenRevision;
     _historySnapshot = nil;
+    _stepCount = _stepHead = 0;
     if (_historyRevision == _t->historyRevision) return;
     _historyRevision = _t->historyRevision;
     _historyText = nil;
@@ -642,19 +659,33 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         _searchCols = _t->cols;
         _searchID = ++nextID;
         _historyMiss = NO;
+        _stepCount = _stepHead = 0;
+    }
+    // Cache only observed steps. Reversing a search is not necessarily its
+    // inverse when matches overlap or the first selection cuts through a hit.
+    for (unsigned i=0; i<_stepCount; i++) {
+        FindStep step = _steps[i];
+        if (step.previous == previous && NSEqualRanges(step.from,_selection)) {
+            _selection = step.to;
+            self.offset = _t->rows/2+HistoryLimit-(int)(_selection.location/_t->cols);
+            return;
+        }
     }
     BOOL skip = _historyMiss && (!_selection.length || _selection.location >= HistoryLimit*_t->cols);
     int first = _t->alternate || skip ? 0 : -_t->history, count = _t->rows-first;
     NSInteger start = _selection.length ? (NSInteger)(_selection.location/_t->cols)-HistoryLimit :
         (previous ? _t->rows-1 : first);
     start = MAX(first,MIN(start,_t->rows-1));
-    unichar firstChar = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? [_query characterAtIndex:0] : 128;
-    const char *query = firstChar<128 ? _query.UTF8String : NULL;
+    const char *bytes = _query.UTF8String;
+    const char *query = [_query canBeConvertedToEncoding:NSASCIIStringEncoding] ? bytes : NULL;
+    bool unicode = !query && bytes && requires_unicode(bytes,[_query lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
     uint64_t required = query ? search_mask(query,_query.length) : 0;
     // A middle pair avoids common prefixes. A one-character query checks just its first byte.
     NSUInteger length = query ? _query.length : 0;
     NSUInteger key = length > 1 ? (length-1)/2 : 0;
-    uint8_t lead = length ? query[key] : 0, second = length>1 ? query[key+1] : 0;
+    // 128 cannot match any ASCII cell. Non-ASCII cells always reach Foundation.
+    uint8_t lead = length ? query[key] : 128, second = length>1 ? query[key+1] : 0;
+    if (unicode) second = 128;
     for (int i=0; i<=count; i++) {
         int row = first + (start-first+count+(previous ? -i : i))%count;
         // A forward pass starting at the oldest row reached the screen without a hit.
@@ -667,18 +698,21 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         }
         Line *saved = !lo && hi == _t->cols ? terminalHistoryLine(_t,row) : NULL;
         if (saved && saved->missedSearch == _searchID) continue;
-        if (saved && required && !(saved->encoded ?
-            search_candidate(saved->cells,saved->encoded,lead,second,required) :
-            cellCandidate(saved,lead,second))) {
-            saved->missedSearch = _searchID;
-            continue;
+        if (saved && (required || unicode)) {
+            bool possible = !saved->encoded ? cellCandidate(saved,lead,second) :
+                unicode ? !ascii_row(saved->cells,saved->encoded) :
+                search_candidate(saved->cells,saved->encoded,lead,second,required);
+            if (!possible) {
+                saved->missedSearch = _searchID;
+                continue;
+            }
         }
         @autoreleasepool {
             int map[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
             unichar chars[VTERM_MAX_CHARS_PER_CELL*2*_t->cols];
             NSUInteger n = rowText(_t,row,lo,hi,chars,saved ? NULL : map,YES,YES);
             // Foundation handles Unicode case folding and confirms every candidate.
-            if (firstChar < 128) {
+            if (query || unicode) {
                 NSUInteger j = 0;
                 while (j<n && chars[j]<128 && ((chars[j]|32)!=(lead|32) ||
                        (second && j+1<n && (chars[j+1]|32)!=(second|32)))) j++;
@@ -696,7 +730,11 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
             // Only a confirmed hit needs a UTF-16 to terminal-column map.
             if (saved) rowText(_t,row,lo,hi,chars,map,YES,YES);
             int left = map[match.location], right = map[NSMaxRange(match)-1];
-            _selection = NSMakeRange(base+left,right-left+1);
+            NSRange hit = NSMakeRange(base+left,right-left+1);
+            _steps[_stepHead] = (FindStep){_selection,hit,previous};
+            _stepHead = (_stepHead+1)%FindStepLimit;
+            if (_stepCount<FindStepLimit) _stepCount++;
+            _selection = hit;
             self.offset = _t->rows/2-row;
             return;
         }

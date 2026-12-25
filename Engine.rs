@@ -70,6 +70,39 @@ pub unsafe extern "C" fn ascii_run(data: *const u8, len: usize) -> usize {
     ascii(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
+/// These scripts, pictographs and dingbats have no canonical or caseless ASCII
+/// equivalent. Other non-ASCII queries (including K, ß and ligatures) keep the
+/// Foundation path even on pure ASCII rows.
+///
+/// # Safety
+/// data spans len readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn requires_unicode(data: *const u8, len: usize) -> bool {
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Ok(query) = core::str::from_utf8(bytes) else {
+        return false;
+    };
+    matches!(
+        query.chars().next(),
+        Some(
+            '\u{2600}'..='\u{2775}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{3400}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}'
+            | '\u{1f300}'..='\u{1f3fa}'
+            | '\u{1f400}'..='\u{1faff}',
+        )
+    )
+}
+
+/// # Safety
+/// data spans len readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ascii_row(data: *const u8, len: usize) -> bool {
+    unsafe { core::slice::from_raw_parts(data, len) }.is_ascii()
+}
+
 /// Necessary ASCII characters for a match, ignoring case and cell padding.
 /// SGR bytes can only add candidates. Unicode always needs Foundation.
 ///

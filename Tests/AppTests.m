@@ -12,6 +12,44 @@ static void tick(double seconds) {
     }
 }
 
+static void checkUnicodeFilter(void) {
+    NSMutableString *ascii = [NSMutableString stringWithString:@"ffi ss fl"];
+    for (int c=32; c<127; c++) [ascii appendFormat:@"%c",c];
+    // Check every scalar in the filter's range against Foundation on this OS.
+    for (uint32_t c=0x2600; c<=0x1faff; c++) @autoreleasepool {
+        if (c>=0xd800 && c<=0xdfff) continue;
+        unichar units[2] = {c};
+        if (c>0xffff) CFStringGetSurrogatePairForLongCharacter(c,units);
+        NSString *s = [NSString stringWithCharacters:units length:c>0xffff ? 2 : 1];
+        const char *bytes = s.UTF8String;
+        if (!bytes || !requires_unicode(bytes,strlen(bytes))) continue;
+        NSString *folded = [s stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+        assert(![folded.decomposedStringWithCanonicalMapping canBeConvertedToEncoding:NSASCIIStringEncoding]);
+        assert([ascii rangeOfString:s options:NSCaseInsensitiveSearch].location==NSNotFound);
+    }
+    for (NSString *needle in @[@"K", @"ſ", @"ß", @"ﬃ", @"é", @"e\u0301", @"A\ufe0f", @"\u3099"])
+        assert(!requires_unicode(needle.UTF8String,strlen(needle.UTF8String)));
+    assert(!requires_unicode("\xed\xa0\x80",3));
+    for (int i=0; i<65; i++) {
+        char sample[65];
+        memset(sample,'a',65);
+        assert(ascii_row(sample,65));
+        sample[i]=(char)0x80;
+        assert(!ascii_row(sample,65));
+    }
+}
+
+static void checkSnap(TerminalView *view, NSUInteger column) {
+    [view setValue:@"snap" forKey:@"query"];
+    for (int i=0; i<2; i++) {
+        [view followPrompt];
+        [view findPrevious:NO];
+        NSRange hit = [[view valueForKey:@"selection"] rangeValue];
+        assert(hit.location%view.session.terminal->cols==column && hit.length==4);
+        assert([[view textInRange:hit] isEqual:@"Snap"]);
+    }
+}
+
 static void runChecks(App *app) {
     [Prefs setBool:NO forKey:@"Restore"];
     [Prefs setBool:NO forKey:@"SaveText"];
@@ -111,6 +149,8 @@ static void runChecks(App *app) {
             else if (i==64) [log appendString:@"界😀e\u0301 Ne\033[32med\033[0mLe  \r\n"];
             else if (i==65) [log appendString:@"Long_0123456789ab\033[32mcdef0123456789\033[0m\r\n"];
             else if (i==66) [log appendString:@"Zed\tYen\r\n"];
+            else if (i==67) [log appendString:@"\033[8m❌\033[0m hidden\r\n"];
+            else if (i==68) [log appendString:@"visible \033[31m❌\033[0m 日本語 🧪\r\n"];
             else [log appendFormat:@"log row %d\r\n",i];
         }
         NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -139,6 +179,16 @@ static void runChecks(App *app) {
         [view findPrevious:NO];
         match = [[view valueForKey:@"selection"] rangeValue];
         assert([[view textInRange:match] isEqual:@"Zed     Yen"]);
+        for (NSString *needle in @[@"❌", @"日本語", @"🧪"]) {
+            [view setValue:needle forKey:@"query"];
+            for (int j=0; j<2; j++) {
+                [view followPrompt];
+                [view findPrevious:NO];
+                match = [[view valueForKey:@"selection"] rangeValue];
+                assert([[view textInRange:match] isEqual:needle]);
+            }
+        }
+        checkUnicodeFilter();
         [view followPrompt];
         // Search again after a full turn of the history ring. Previously negative
         // rows must be searchable as soon as their contents change.
@@ -277,15 +327,25 @@ static void runChecks(App *app) {
         assert(snapshot==view.history && [snapshot containsString:@"SnapA"]);
         NSString *other = mirror.history;
         assert([snapshot isEqual:other] && other==mirror.history);
-        terminalFeed(t,"\rSnapB",6);
+        checkSnap(view,0);
+        checkSnap(mirror,0);
+        terminalFeed(t,"\r---SnapB",9);
+        checkSnap(view,3);
+        checkSnap(mirror,3);
         assert([snapshot containsString:@"SnapA"] && ![snapshot containsString:@"SnapB"]);
         assert([view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
-        terminalFeed(t,"\033[?1049hALT",11);
+        terminalFeed(t,"\033[?1049h\rALT--SnapC",19);
+        checkSnap(view,5);
+        checkSnap(mirror,5);
         assert(![mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
         terminalFeed(t,"\033[?1049l",8);
+        checkSnap(view,3);
+        checkSnap(mirror,3);
         assert([mirror.history containsString:@"SnapB"] && [view.history isEqual:mirror.history]);
         terminalReset(t);
         assert(![view.history containsString:@"SnapB"] && [mirror.history isEqual:view.history]);
+        assert(![[view valueForKey:@"stepCount"] unsignedIntValue]);
+        assert(![[mirror valueForKey:@"stepCount"] unsignedIntValue]);
         assert([mirror.history isEqual:[view textInRange:view.allRows cacheRows:NO]]);
         [view closeSplit:nil];
         terminalClear(t);
@@ -296,8 +356,66 @@ static void runChecks(App *app) {
         assert(live==view.history && [live containsString:@"Live"]);
         terminalFeed(t,"\rDone",5);
         assert([view.history containsString:@"Done"] && ![view.history containsString:@"Live"]);
+        NSString *ascii = @"K S SS FFI";
+        terminalFeed(t,"\rK S SS FFI",11);
+        for (NSString *q in @[@"K", @"ſ", @"ß", @"ﬃ"]) {
+            NSRange expected = [ascii rangeOfString:q options:NSCaseInsensitiveSearch];
+            if (expected.location==NSNotFound) continue;
+            [view setValue:q forKey:@"query"];
+            [view followPrompt];
+            [view findPrevious:NO];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert(match.location%cols==expected.location && match.length==expected.length);
+        }
+        // Identical view and query, but different starting ranges, directions and edits.
+        terminalFeed(t,"\rXA XA XA",9);
+        [view setValue:@"xa" forKey:@"query"];
+        for (int trial=0; trial<2; trial++) {
+            [view followPrompt];
+            int columns[] = {0,3,6,3,0,6};
+            for (int n=0; n<6; n++) {
+                [view findPrevious:n>=3];
+                match = [[view valueForKey:@"selection"] rangeValue];
+                assert(match.location%cols==columns[n] && match.length==2);
+            }
+        }
+        terminalFeed(t,"\r-----XA--",10);
+        [view followPrompt];
+        [view findPrevious:NO];
+        match = [[view valueForKey:@"selection"] rangeValue];
+        assert(match.location%cols==5 && match.length==2);
+        // Overlap makes the reverse search from the first hit wrap to the last hit.
+        terminalFeed(t,"\rbanana",7);
+        [view setValue:@"ana" forKey:@"query"];
+        [view followPrompt];
+        for (int i=0; i<6; i++) {
+            [view findPrevious:i%2];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert(match.location%cols==(i%2 ? 3 : 1) && match.length==3);
+        }
+        NSUInteger base = match.location-match.location%cols;
+        for (int i=0; i<4; i++) {
+            NSRange start = NSMakeRange(base,1+i%2);
+            [view setValue:[NSValue valueWithRange:start] forKey:@"selection"];
+            [view findPrevious:NO];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert(match.location==base+(i%2 ? 3 : 1) && match.length==3);
+        }
+        // More distinct steps than the ring can hold, then repeat through eviction.
+        NSString *dense = [@"\r" stringByPaddingToLength:FindStepLimit+5 withString:@"Q" startingAtIndex:0];
+        terminalFeed(t,dense.UTF8String,dense.length);
+        [view setValue:@"q" forKey:@"query"];
+        [view followPrompt];
+        for (int i=0; i<2*(FindStepLimit+4); i++) {
+            [view findPrevious:NO];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert(match.location%cols==i%(FindStepLimit+4));
+        }
+        assert([[view valueForKey:@"stepCount"] unsignedIntValue]==FindStepLimit);
         // Allow the saved prefix but decline a second copy beyond the shared budget.
         terminalResize(t,t->rows,320);
+        [view syncHistory];
+        assert(![[view valueForKey:@"stepCount"] unsignedIntValue]);
         NSMutableString *wide = [NSMutableString string];
         NSString *row = [@"X" stringByPaddingToLength:300 withString:@"X" startingAtIndex:0];
         for (int i=0; i<2200; i++) [wide appendFormat:@"%@\r\n",row];
