@@ -4,6 +4,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::fs::MetadataExt,
     ptr,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub struct Queue {
@@ -40,7 +41,15 @@ pub enum Event {
     Shutdown,
 }
 
-extern "C" fn wake(_: i32) {}
+static STOP: AtomicBool = AtomicBool::new(false);
+
+pub fn stopping() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
+extern "C" fn stop(_: i32) {
+    STOP.store(true, Ordering::Relaxed);
+}
 
 impl Queue {
     pub fn new() -> io::Result<Self> {
@@ -65,10 +74,17 @@ impl Queue {
         }
         for signal in [libc::SIGCHLD, libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             queue.register(signal, libc::EVFILT_SIGNAL, libc::EV_ADD, 0)?;
-            // SAFETY: The handler does no work. exec restores default dispositions.
-            if unsafe { libc::signal(signal, wake as *const () as libc::sighandler_t) }
-                == libc::SIG_ERR
-            {
+            // SAFETY: Darwin's sigaction is fully initialized below. Use no
+            // SA_RESTART so termination interrupts writes to a stalled pipe.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            // Reset an inherited SIGCHLD ignore disposition so child statuses
+            // remain waitable. EVFILT_SIGNAL observes default dispositions.
+            action.sa_sigaction = if signal == libc::SIGCHLD {
+                libc::SIG_DFL
+            } else {
+                stop as *const () as libc::sighandler_t
+            };
+            if unsafe { libc::sigaction(signal, &action, ptr::null_mut()) } < 0 {
                 return Err(io::Error::last_os_error());
             }
         }

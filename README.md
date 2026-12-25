@@ -82,6 +82,8 @@ JOBS
 
 Read events continuously. Match each `output` chunk by ID, stream and offset. Check every `error` and `done` event. Send `{"op":"cancel","id":3}` to cancel pending work or kill a running group. Closing stdin drains accepted work. Use `--logs /trusted/dir --preview 4096` only when authorized to retain full logs.
 
+Keep draining events while jobs run. Individual cancellation messages can wait behind a full pipe. If the controller cannot resume, disconnect its reader or send SIGTERM to shut down the runner. The [reliability tests](Tools/Jobs/tests/session.rs) cover a stalled event reader, interleaved streams, cancellation, malformed requests and 100 queued tasks.
+
 For [repeated reads](#background-job-throughput), an optional JUtils library runs in the same process. Pass `--jcore` with the **host-approved absolute path** to `libjcore.dylib`. Send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
 
 One runner serves one approved project and permission boundary. Validate every operation before submission. A `run` request can execute arbitrary programs with the caller's access. See the [protocol and limits](Tools/Jobs/README.md) for scheduling, cancellation and log retention. To opt out, close the session and stop invoking the runner.
@@ -180,17 +182,17 @@ After one warm-up per route and width, the driver rotates launch order for 25 ba
 
 ### Background job throughput
 
-Each request read the first line of `Engine.rs` on the M4 above. **JCore handled 5.52× as many reads per second** as fresh macOS `/usr/bin/head -n 1 Engine.rs` processes at width 30. Launching the same program through the event runner cost throughput at 4 of the five widths. Prefer a direct launch for a single command.
+Each request read the first line of `Engine.rs` on the M4 above. **JCore handled 5.45× as many reads per second** as fresh macOS `/usr/bin/head -n 1 Engine.rs` processes at width 30. Launching the same program through the event runner cost throughput at every width. Prefer a direct launch for a single command.
 
 | Requests per wave | Direct head/s | Runner + head/s | Runner + JCore/s | JCore vs direct | JCore warm wave p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 935 | 975 | 8,471 | 9.06× | 0.040 ms |
-| 8 | 4,541 | 3,330 | 11,850 | 2.61× | 0.185 ms |
-| 16 | 5,088 | 4,434 | 20,267 | 3.98× | 0.280 ms |
-| 30 | 5,475 | 5,032 | 30,231 | 5.52× | 0.465 ms |
-| 100 | 5,775 | 5,696 | 50,213 | 8.69× | 1.517 ms |
+| 1 | 1,123 | 1,030 | 8,737 | 7.78× | 0.039 ms |
+| 8 | 4,322 | 3,287 | 11,951 | 2.77× | 0.157 ms |
+| 16 | 4,882 | 4,146 | 19,726 | 4.04× | 0.273 ms |
+| 30 | 5,387 | 4,451 | 29,384 | 5.45× | 0.445 ms |
+| 100 | 5,584 | 5,263 | 48,612 | 8.70× | 1.447 ms |
 
-The [Rust benchmark](Tools/Jobs/examples/jobs.rs) rotated the three routes across six batches per width. Each batch issued 24 waves at width 1 and four waves otherwise. Direct launches used prepared worker threads. Each runner batch included startup and shutdown. JCore serviced requests serially in one session. The driver checked every status and byte. [Raw results](Benchmarks/jobs.csv) include first and warm wave latencies, CPU milliseconds per request, average cores and peak RSS in MiB. Darwin `wait4` records usage for each direct child or runner. Peak RSS is the largest value reported for one child. Driver CPU and memory are excluded. The first request at width 1 took 1.952 ms with JCore versus 0.885 ms directly at the median. Filesystem caches stayed warm. These figures measure repeated reads only. Builds, terminal rendering and model time are outside this test.
+The [Rust benchmark](Tools/Jobs/examples/jobs.rs) rotated the three routes across six batches per width. Each batch issued 24 waves at width 1 and four waves otherwise. Direct launches used prepared worker threads. Each runner batch included startup and shutdown. JCore serviced requests serially in one session. The driver checked every status and byte. [Raw results](Benchmarks/jobs.csv) include first and warm wave latencies, CPU milliseconds per request, average cores and peak RSS in MiB. Darwin `wait4` records usage for each direct child or runner. Peak RSS is the largest value reported for one child. Driver CPU and memory are excluded. The first request at width 1 took 1.857 ms with JCore versus 0.897 ms directly at the median. Filesystem caches stayed warm. These figures measure repeated reads only. Builds, terminal rendering and model time are outside this test.
 
 To reproduce, build [JUtils](https://github.com/JudeMurphy/JUtils) with its `scripts/release.sh`, then run from this checkout with `JCORE` set to the absolute path of that trusted build's `dist/libjcore.dylib`.
 

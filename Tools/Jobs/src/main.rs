@@ -6,7 +6,7 @@ use crate::{
     queue::{Event, Queue},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -55,6 +55,20 @@ struct Task {
 enum Work {
     Run(Vec<String>),
     Read(Value),
+}
+
+// Serialize text directly from the read buffer. Preserve arbitrary bytes when
+// a chunk splits a code point or contains non-UTF-8 data.
+#[derive(Serialize)]
+struct Output<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base64: Option<String>,
+    event: &'static str,
+    id: u32,
+    offset: u64,
+    stream: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
 }
 
 struct Job {
@@ -121,9 +135,15 @@ impl Job {
         Ok(())
     }
 
-    fn drain(&mut self, id: u32, stream: usize, limit: u64) -> io::Result<()> {
-        let mut chunk = [0; 16 * 1024];
-        let n = self.pipes[stream].as_mut().unwrap().read(&mut chunk)?;
+    fn drain(
+        &mut self,
+        id: u32,
+        stream: usize,
+        limit: u64,
+        chunk: &mut [u8],
+        frame: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let n = self.pipes[stream].as_mut().unwrap().read(chunk)?;
         if n == 0 {
             self.pipes[stream] = None;
             return Ok(());
@@ -135,14 +155,21 @@ impl Job {
         self.bytes[stream] += n as u64;
         let send = n.min(limit.saturating_sub(offset) as usize);
         if send > 0 {
-            let mut event =
-                json!({"event":"output","id":id,"stream":STREAMS[stream],"offset":offset});
             let part = &chunk[..send];
-            match std::str::from_utf8(part) {
-                Ok(text) => event["text"] = text.into(),
-                Err(_) => event["base64"] = STANDARD.encode(part).into(),
-            }
-            emit(event)?;
+            let text = std::str::from_utf8(part).ok();
+            frame.clear();
+            serde_json::to_writer(
+                &mut *frame,
+                &Output {
+                    base64: text.is_none().then(|| STANDARD.encode(part)),
+                    event: "output",
+                    id,
+                    offset,
+                    stream: STREAMS[stream],
+                    text,
+                },
+            )?;
+            write_frame(frame)?;
         }
         Ok(())
     }
@@ -174,9 +201,33 @@ impl Drop for Job {
 }
 
 fn emit(value: Value) -> io::Result<()> {
-    let mut buf = serde_json::to_vec(&value)?;
+    write_frame(&mut serde_json::to_vec(&value)?)
+}
+
+fn write_frame(buf: &mut Vec<u8>) -> io::Result<()> {
     buf.push(b'\n');
-    io::stdout().lock().write_all(&buf)
+    // Write one frame directly. write_all retries EINTR unconditionally,
+    // blocking shutdown if the event pipe is full and its reader is stuck.
+    let mut pending = &buf[..];
+    while !pending.is_empty() {
+        if queue::stopping() {
+            return Err(io::Error::other("interrupted"));
+        }
+        // SAFETY: pending is live for the write. Only this loop writes stdout.
+        let n = unsafe { libc::write(1, pending.as_ptr().cast(), pending.len()) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        pending = &pending[n as usize..];
+    }
+    Ok(())
 }
 
 fn reject(id: Option<u32>, error: impl ToString) -> io::Result<()> {
@@ -273,6 +324,11 @@ struct Runner {
 
 impl Runner {
     fn request(&mut self, frame: &[u8]) -> io::Result<()> {
+        // Serde's internally tagged enum also accepts positional arrays.
+        // Only an explicit JSON object may authorize a run or cancellation.
+        if frame.trim_ascii_start().first() != Some(&b'{') {
+            return reject(None, "expected a JSON object");
+        }
         let request = match serde_json::from_slice(frame) {
             Ok(v) => v,
             Err(err) => return reject(None, err),
@@ -414,6 +470,7 @@ impl Runner {
         )?;
         let mut input = [0; 16384];
         let mut line = Vec::new();
+        let mut frame = Vec::new();
         let mut eof = false;
         let mut oversized = false;
         while !eof || !self.running.is_empty() || !self.waiting.is_empty() {
@@ -452,10 +509,15 @@ impl Runner {
                     }
                 }
                 Event::Data(id, stream) => {
-                    self.running
-                        .get_mut(&id)
-                        .unwrap()
-                        .drain(id, stream, self.config.preview)?;
+                    let job = self.running.get_mut(&id).unwrap();
+                    // Protocol input has been consumed or copied to line.
+                    // Share its scratch space across every active child.
+                    job.drain(id, stream, self.config.preview, &mut input, &mut frame)?;
+                    // No slot or dependency can become available mid-stream.
+                    // A separate SIGCHLD event wakes jobs already at EOF.
+                    if job.pipes.iter().any(Option::is_some) {
+                        continue;
+                    }
                 }
                 Event::Child => {
                     // A fork in progress when killpg ran can finish before the

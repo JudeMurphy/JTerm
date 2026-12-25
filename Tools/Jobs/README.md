@@ -9,10 +9,12 @@
 ## Session contract
 
 1. Check `ready.jobs` for the actual capacity. By default the runner uses half the available logical CPUs, rounded up and capped at 32. The file descriptor limit can reduce a requested width, especially with logs. The limit counts direct jobs. Set a lower value for children that run parallel work of their own.
-2. Write and flush a UTF-8 JSON object per line, at most 64 KiB including LF. Drain events concurrently to prevent pipe backpressure from blocking the session. IDs are unique positive 32-bit integers. A session accepts 65,536 jobs with at most 1,024 waiting.
+2. Write and flush one UTF-8 JSON object per line, at most 64 KiB including LF. Arrays, duplicate request fields and incomplete lines are rejected. IDs are unique positive 32-bit integers. A session accepts 65,536 jobs with at most 1,024 waiting.
 3. Match `queued`, `started`, `output` and `done` by `id`. Jobs may interleave. A rejected request produces `error`, possibly with a null ID. `after` holds up to 100 previously accepted IDs. Jobs wait for all dependencies to succeed. A failed dependency prevents launch.
 4. Close stdin to drain the queue. Exit 0 means the protocol finished. Check **each job's** `done.ok`, including skipped tasks. Startup, transport and storage failures can terminate the session with status 2. Treat unfinished work as unresolved. Check external side effects before retrying.
 5. For cancellation send `{"op":"cancel","id":1}` and wait for the result. The runner skips a queued job or sends SIGKILL to the owned process group until its leader is reaped. Closing the event pipe or sending INT, HUP or TERM initiates shutdown. Detached descendants may survive. A descendant holding an output pipe open can delay completion. Cancellation cannot undo writes.
+
+Drain stdout and stderr while sending requests. If the event pipe fills, the runner waits for space before reading more requests, including cancellations. Resume reading to continue. If the reader cannot recover, close the event pipe or send TERM to the runner and wait for exit. Shutdown can leave a partial final frame.
 
 ## Executables and output
 

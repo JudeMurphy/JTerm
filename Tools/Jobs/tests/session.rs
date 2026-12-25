@@ -175,6 +175,84 @@ fn partial_frame_does_not_block_delivery_and_cancel_stops_group() {
 }
 
 #[test]
+fn positional_or_ambiguous_requests_never_start_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("must-stay-absent");
+    let argv = json!(["/usr/bin/touch", marker]);
+    let mut c = Client::open(&[]);
+    let invalid = [
+        format!(r#" ["run",1,{argv}]"#),
+        format!(r#"{{"op":"run","id":1,"id":2,"argv":{argv}}}"#),
+        format!(r#"{{"op":"run","op":"cancel","id":1,"argv":{argv}}}"#),
+        format!(r#"{{"op":"run","id":1,"argv":{argv}}}{{}}"#),
+        format!(r#"{{"op":"run","id":1,"argv":{argv},"unknown":true}}"#),
+    ];
+    for frame in invalid {
+        writeln!(c.child.stdin.as_mut().unwrap(), "{frame}").unwrap();
+        assert_eq!(c.event()["event"], "error");
+    }
+    write!(
+        c.child.stdin.as_mut().unwrap(),
+        r#"{{"op":"run","id":1,"argv":{argv}}}"#
+    )
+    .unwrap();
+    drop(c.child.stdin.take());
+    assert_eq!(c.event()["event"], "error");
+    c.finish();
+    assert!(!marker.exists());
+}
+
+#[test]
+fn termination_with_stalled_reader_reaps_noisy_child() {
+    let mut child = binary()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let cmd = "echo $$; exec /bin/dd if=/dev/zero bs=65536 count=64";
+    writeln!(
+        input,
+        "{}",
+        json!({"op":"run","id":1,"argv":["/bin/sh","-c",cmd]})
+    )
+    .unwrap();
+    let job: i32 = loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let row: Value = serde_json::from_str(&line).unwrap();
+        if row["event"] == "output" {
+            let bytes = data(&row);
+            let pid = bytes.split(|b| *b == b'\n').next().unwrap();
+            break std::str::from_utf8(pid).unwrap().parse().unwrap();
+        }
+    };
+    // Leave stdout open but unread, long enough for the event pipe to fill.
+    thread::sleep(Duration::from_millis(100));
+    // SAFETY: Runner is our live, unreaped child.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(2));
+            // SAFETY: Signal zero checks existence without affecting the process.
+            assert_eq!(unsafe { libc::kill(job, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(output);
+    drop(input);
+    let _ = child.wait();
+    panic!("stalled event pipe prevented shutdown");
+}
+
+#[test]
 fn null_input_announces_ready_and_exits() {
     let output = binary().stdin(Stdio::null()).output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -296,6 +374,51 @@ fn preview_is_bounded_and_logs_are_complete() {
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         assert_eq!(fs::read(path).unwrap(), vec![0; 524288]);
     }
+}
+
+#[test]
+fn interleaved_jobs_preserve_both_streams_and_offsets() {
+    let mut c = Client::open(&["--jobs", "16"]);
+    let cmd = r#"printf '%65536s' "$1"; printf '%65536s' "err$1" >&2"#;
+    for id in 1..=32 {
+        c.send(json!({"op":"run","id":id,"argv":["/bin/sh","-c",cmd,"probe",id.to_string()]}));
+    }
+    drop(c.child.stdin.take());
+    let mut streams = vec![[Vec::new(), Vec::new()]; 33];
+    let mut completed = [false; 33];
+    let mut remaining = 32;
+    while remaining > 0 {
+        let e = c.event();
+        let id = e["id"].as_u64().unwrap() as usize;
+        assert!(!completed[id]);
+        match e["event"].as_str().unwrap() {
+            "queued" | "started" => {}
+            "output" => {
+                let i = match e["stream"].as_str().unwrap() {
+                    "stdout" => 0,
+                    "stderr" => 1,
+                    _ => panic!("{e}"),
+                };
+                let stream = &mut streams[id][i];
+                assert_eq!(e["offset"], stream.len());
+                stream.extend_from_slice(&data(&e));
+            }
+            "done" => {
+                assert_eq!(e["ok"], true);
+                assert_eq!(e["stdout_bytes"], 65536);
+                assert_eq!(e["stderr_bytes"], 65536);
+                for (got, tag) in streams[id].iter().zip([id.to_string(), format!("err{id}")]) {
+                    assert_eq!(got.len(), 65536);
+                    assert!(got.ends_with(tag.as_bytes()));
+                    assert!(got[..65536 - tag.len()].iter().all(|&byte| byte == b' '));
+                }
+                completed[id] = true;
+                remaining -= 1;
+            }
+            _ => panic!("{e}"),
+        }
+    }
+    c.finish();
 }
 
 #[test]
