@@ -14,7 +14,7 @@ static void tick(double seconds) {
 }
 
 static bool search_candidate(const void *row, size_t len, uint8_t a, uint8_t b, uint64_t required) {
-    return search_row(row,len,a,b,required,NULL,0);
+    return search_row(row,len,a | (b<<8),required,NULL,0);
 }
 
 static void checkUnicodeFilter(void) {
@@ -57,7 +57,7 @@ static void checkUnicodeFilter(void) {
             int length = snprintf(joined,sizeof joined,"A\u200d%s\ufe0f\r\n\r\n",bytes);
             terminalFeed(&expanded,joined,length);
             Line *line = terminalHistoryLine(&expanded,-1);
-            assert(line && !line->encoded && cellCandidate(line,128,128,probe));
+            assert(line && !line->encoded && cellCandidate(line,0,probe));
             const uint32_t *glyph = vterm_row_chars(line->cells,1);
             assert(glyph && glyph[0]==c && glyph[1]==0xfe0f);
         }
@@ -106,7 +106,7 @@ static void checkUnicodeFilter(void) {
 static bool plain_candidate(const void *row, size_t len, const void *query, size_t size) {
     uint64_t masks[128];
     uint64_t goal = literal_pattern(query,size,&masks);
-    return !goal || search_row(row,len,0,0,0,&masks,goal);
+    return !goal || search_row(row,len,0,0,&masks,goal);
 }
 
 static void checkSearchMask(void) {
@@ -132,14 +132,16 @@ static void checkSearchMask(void) {
     assert(!plain_candidate("profiles",8,"error",5));
     for (NSString *query in @[@"src/lib.rs", @"overlap", @"aabaaa", @"[a-z].file",
                             [@"x" stringByPaddingToLength:64 withString:@"yz" startingAtIndex:0]]) {
-        NSUInteger n = query.length, key = (n-1)/2;
+        NSUInteger n = query.length;
         const char *q = query.UTF8String;
+        uint32_t fragment;
+        memcpy(&fragment,q+(n-4)*2/3,4);
         uint64_t masks[128], goal = literal_pattern(q,n,&masks);
         assert(goal==(UINT64_C(1)<<(n-1)));
         for (NSUInteger i=0; i<=n; i++) {
             NSString *row = [NSString stringWithFormat:@"aaa%@\033[38;2;89;0;32m%@\033[0m:17",
                                [query substringToIndex:i], [query.uppercaseString substringFromIndex:i]];
-            assert(search_row(row.UTF8String,strlen(row.UTF8String),q[key],q[key+1],search_mask(q,n),&masks,goal));
+            assert(search_row(row.UTF8String,strlen(row.UTF8String),fragment,search_mask(q,n),&masks,goal));
         }
     }
     for (NSString *row in @[@"\033[35mcrates/a/src/lib_test.rs\033[0m", @"src/li\033[31mB.c\033[m"])
@@ -504,6 +506,29 @@ static void runChecks(App *app) {
                 }
             }
         }
+        // A four-byte probe can reject a shared prefix only if the rest
+        // cannot be split by SGR or affected by Unicode case folding.
+        uint32_t fragment;
+        memcpy(&fragment,"lib.",4);
+        for (int len=19; len<=65; len++) {
+            unsigned char bytes[65];
+            for (int i=0; i<len; i++) {
+                memset(bytes,'x',len);
+                bytes[i]=0x80;
+                assert(search_row(bytes,len,fragment,0,NULL,0));
+                if (i+4>len) continue;
+                memcpy(bytes+i,"LiB_",4);
+                assert(!search_row(bytes,len,fragment,0,NULL,0));
+                bytes[i+3]='.';
+                assert(search_row(bytes,len,fragment,0,NULL,0));
+                for (int split=1; split<4 && i+9<=len; split++) {
+                    memcpy(bytes+i,"LiB.",split);
+                    memcpy(bytes+i+split,"\033[31m",5);
+                    memcpy(bytes+i+split+5,&"LiB."[split],4-split);
+                    assert(search_row(bytes,len,fragment,0,NULL,0));
+                }
+            }
+        }
         assert(search_candidate("K",3,'k','K',search_mask("k",1)));
         assert(search_candidate("Hello",5,' ','O',search_mask(" o",2)));
         const char rgb[] = "\033[38;2;88;180;28mPASS\033[0m\033[48;5;18m test\033[0m";
@@ -513,6 +538,14 @@ static void runChecks(App *app) {
             assert(!plain_row(s.UTF8String,s.length,direct,cols,true));
         const char hidden[] = "\033[1;008msecret\033[0m";
         assert(!plain_row(hidden,sizeof hidden-1,direct,cols,true));
+        Terminal plain;
+        terminalInit(&plain,2,40);
+        const char *samples = "src/lib_test.rs\r\nsrc/Li\033[32mB.rs\r\n\r\n";
+        terminalFeed(&plain,samples,strlen(samples));
+        assert(!cellCandidate(terminalHistoryLine(&plain,-2),fragment,0));
+        assert(cellCandidate(terminalHistoryLine(&plain,-1),fragment,0));
+        assert(cellCandidate(terminalHistoryLine(&plain,-2),'L' | ('I'<<8),0));
+        terminalFree(&plain);
         terminalResize(t,t->rows,5);
         assert(![view.history containsString:@"fresh NEEDLE"]);
         terminalResize(t,t->rows,cols);
@@ -626,8 +659,19 @@ static void runChecks(App *app) {
             assert(match.location%cols==i%(FindStepLimit+4));
         }
         assert([[view valueForKey:@"stepCount"] unsignedIntValue]==FindStepLimit);
-        // Allow the saved prefix but decline a second copy beyond the shared budget.
+        // A wide terminal full of short lines should cache the trimmed
+        // history without storing a padded copy of each row.
         terminalResize(t,t->rows,320);
+        NSMutableString *shortRows = [NSMutableString string];
+        for (int i=0; i<4200; i++) [shortRows appendFormat:@"File %04d\r\n",i];
+        terminalFeed(t,shortRows.UTF8String,shortRows.length);
+        NSString *trimmed = view.history;
+        assert([trimmed isEqual:[view textInRange:view.allRows cacheRows:NO]]);
+        assert([trimmed containsString:@"File 4199\n"]);
+        Line *line = terminalHistoryLine(t,-100);
+        assert(line && line->encoded && !line->textCols);
+        terminalClear(t);
+        // Allow the saved prefix but decline a second copy beyond the shared budget.
         [view syncHistory];
         assert(![[view valueForKey:@"stepCount"] unsignedIntValue]);
         NSMutableString *wide = [NSMutableString string];

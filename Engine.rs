@@ -135,29 +135,42 @@ pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
     ascii_mask(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
-// Adjacent printable characters can only be separated by SGR. Treat escapes
-// after the first byte, all non-ASCII and punctuation collisions as candidates.
-fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
-    if bytes.len() < 17 || first <= b' ' || second <= b' ' {
+// Try 16 overlapping starts. An intervening SGR can split a match, so
+// accept any prefix immediately followed by ESC. Never prune Unicode.
+fn possible_fragment(bytes: &[u8], fragment: u32) -> bool {
+    let [first, second, third, fourth] = fragment.to_le_bytes();
+    let span = if fourth == 0 { 17 } else { 19 };
+    if bytes.len() < span || first <= b' ' || second <= b' ' {
         return true;
     }
-    let last = bytes.len() - 17;
+    let last = bytes.len() - span;
     let mut i = 0;
     loop {
-        // SAFETY: both unaligned loads fit the same 17-byte window.
+        // SAFETY: the overlapping loads fit in span. The first and last
+        // vectors together include every byte in the window.
         #[cfg(target_arch = "aarch64")]
         unsafe {
             use core::arch::aarch64::*;
             let p = bytes.as_ptr().add(i);
             let a = vorrq_u8(vld1q_u8(p), vdupq_n_u8(32));
-            let b = vorrq_u8(vld1q_u8(p.add(1)), vdupq_n_u8(32));
-            let x = vceqq_u8(a, vdupq_n_u8(first | 32));
-            let y = vorrq_u8(
-                vceqq_u8(b, vdupq_n_u8(second | 32)),
-                vceqq_u8(b, vdupq_n_u8(27 | 32)),
-            );
-            if vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vandq_u8(x, y))) >= 128 {
-                return true;
+            let end = vorrq_u8(vld1q_u8(p.add(span - 16)), vdupq_n_u8(32));
+            let eq = |v, key| vceqq_u8(v, vdupq_n_u8(key | 32));
+            let start = eq(a, first);
+            let non_ascii = vorrq_u8(a, end);
+            if vmaxvq_u8(vorrq_u8(start, non_ascii)) >= 128 {
+                let mut hits = vorrq_u8(
+                    eq(end, 27),
+                    eq(end, if fourth == 0 { second } else { fourth }),
+                );
+                if fourth != 0 {
+                    let b = vorrq_u8(vld1q_u8(p.add(1)), vdupq_n_u8(32));
+                    let c = vorrq_u8(vld1q_u8(p.add(2)), vdupq_n_u8(32));
+                    hits = vorrq_u8(eq(c, 27), vandq_u8(eq(c, third), hits));
+                    hits = vorrq_u8(eq(b, 27), vandq_u8(eq(b, second), hits));
+                }
+                if vmaxvq_u8(vorrq_u8(non_ascii, vandq_u8(start, hits))) >= 128 {
+                    return true;
+                }
             }
         }
         #[cfg(target_arch = "x86_64")]
@@ -166,17 +179,23 @@ fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
             let p = bytes.as_ptr().add(i);
             let a = _mm_or_si128(_mm_loadu_si128(p.cast()), _mm_set1_epi8(32));
             let b = _mm_or_si128(_mm_loadu_si128(p.add(1).cast()), _mm_set1_epi8(32));
-            let x = _mm_cmpeq_epi8(a, _mm_set1_epi8((first | 32) as i8));
-            let y = _mm_or_si128(
-                _mm_cmpeq_epi8(b, _mm_set1_epi8((second | 32) as i8)),
-                _mm_cmpeq_epi8(b, _mm_set1_epi8(27 | 32)),
-            );
-            if _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_and_si128(x, y))) != 0 {
+            let eq = |v, key: u8| _mm_cmpeq_epi8(v, _mm_set1_epi8((key | 32) as i8));
+            let mut hits = eq(b, second);
+            let mut end = b;
+            if fourth != 0 {
+                let c = _mm_or_si128(_mm_loadu_si128(p.add(2).cast()), _mm_set1_epi8(32));
+                end = _mm_or_si128(_mm_loadu_si128(p.add(3).cast()), _mm_set1_epi8(32));
+                let tail = _mm_or_si128(eq(end, fourth), eq(end, 27));
+                let rest = _mm_or_si128(_mm_and_si128(eq(c, third), tail), eq(c, 27));
+                hits = _mm_and_si128(hits, rest);
+            }
+            hits = _mm_and_si128(eq(a, first), _mm_or_si128(hits, eq(b, 27)));
+            if _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, end), hits)) != 0 {
                 return true;
             }
         }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        if bytes[i..i + 17].windows(2).any(|s| {
+        if bytes[i..i + span].windows(2).any(|s| {
             !s.is_ascii()
                 || (s[0].eq_ignore_ascii_case(&first)
                     && (s[1] == 27 || s[1].eq_ignore_ascii_case(&second)))
@@ -190,7 +209,7 @@ fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
     }
 }
 
-/// Probe a query pair before constructing a full mask. Spaces can arise from padding.
+/// Probe a two- or four-byte query fragment packed in little-endian order.
 ///
 /// # Safety
 /// data spans len readable bytes. For a nonzero goal, masks points to
@@ -199,14 +218,13 @@ fn possible_pair(bytes: &[u8], first: u8, second: u8) -> bool {
 pub unsafe extern "C" fn search_row(
     data: *const u8,
     len: usize,
-    first: u8,
-    second: u8,
+    fragment: u32,
     required: u64,
     masks: *const [u64; 128],
     goal: u64,
 ) -> bool {
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
-    if !possible_pair(bytes, first, second) {
+    if !possible_fragment(bytes, fragment) {
         return false;
     }
     if goal != 0 {

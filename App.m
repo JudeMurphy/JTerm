@@ -296,13 +296,12 @@ static VTermModifier modifiers(NSEvent *e) {
 extern uint64_t search_mask(const void *, size_t);
 extern uint32_t unicode_probe(const void *, size_t);
 extern bool unicode_candidate(const void *, size_t, uint32_t);
-extern bool search_row(const void *, size_t, uint8_t, uint8_t, uint64_t, const uint64_t (*)[128], uint64_t);
+extern bool search_row(const void *, size_t, uint32_t, uint64_t, const uint64_t (*)[128], uint64_t);
 extern uint64_t literal_pattern(const void *, size_t, uint64_t (*)[128]);
 extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
-static bool cellCandidate(Line *line, uint8_t lead, uint8_t second, uint32_t unicode) {
-    if (lead<=' ' || second<=' ') return true;
+static bool cellCandidate(Line *line, uint32_t fragment, uint32_t unicode) {
     if (unicode>128) {
         for (int i=0; i<line->cols; i++) {
             const uint32_t *chars = vterm_row_chars(line->cells,i);
@@ -317,13 +316,17 @@ static bool cellCandidate(Line *line, uint8_t lead, uint8_t second, uint32_t uni
         }
         return false;
     }
+    if ((fragment&255)<=' ' || ((fragment>>8)&255)<=' ') return true;
+    // Expanded cells already omit style bytes. Compare the rolling suffix.
+    unsigned mask = fragment>>24 ? UINT32_MAX : 0xffff0000;
+    unsigned wanted = ((fragment>>24 ? fragment : fragment<<16) | 0x20202020) & mask;
     unsigned prior = 0;
     for (int i=0; i<line->cols; i++) {
         const uint32_t *chars = vterm_row_chars(line->cells,i);
         unsigned c = chars ? chars[0] : 0;
         if (c>=128 || (c && chars[1])) return true;
-        if (prior==(lead|32) && (c|32)==(second|32)) return true;
-        prior = c|32;
+        prior = (prior>>8) | ((c|32)<<24);
+        if ((prior&mask)==wanted) return true;
     }
     return false;
 }
@@ -427,7 +430,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 - (NSString *)textInRange:(NSRange)range cacheRows:(BOOL)cache {
     NSMutableString *text = nil;
     NSUInteger rowCapacity = VTERM_MAX_CHARS_PER_CELL*2*_t->cols+1, used = 0;
-    unichar buffer[MAX(4096,rowCapacity)];
+    // Keep a full row of headroom without flushing once per row on wide grids.
+    unichar buffer[4096+rowCapacity];
     for (NSUInteger i=range.location; i<NSMaxRange(range); ) {
         int row = (int)(i/_t->cols) - HistoryLimit;
         int lo = i%_t->cols;
@@ -624,8 +628,15 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         if (!prefix) {
             // A wide grid can still contain short lines. Budget the retained text
             // after trimming padding, and keep per-row reuse for oversized exports.
+            NSUInteger estimate = history*cols;
+            if (cols<=512 && estimate>HistoryTextLimit) {
+                for (int i=-history; i<0 && estimate>HistoryTextLimit; i++) {
+                    Line *saved = terminalHistoryLine(_t,i);
+                    if (saved->encoded && saved->encoded<cols) estimate -= cols-saved->encoded-1;
+                }
+            }
             prefix = [self textInRange:NSMakeRange((HistoryLimit-history)*cols,history*cols)
-                             cacheRows:history*cols > HistoryTextLimit];
+                             cacheRows:estimate > HistoryTextLimit];
             if (prefix.length <= HistoryTextLimit) _historyText = prefix;
         }
         NSString *join = vterm_state_get_lineinfo(_t->state,0)->continuation ? @"" : @"\n";
@@ -710,6 +721,9 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     NSUInteger key = length > 1 ? (length-1)/2 : 0;
     // 128 cannot match any ASCII cell.
     uint8_t lead = length ? query[key] : 128, second = length>1 ? query[key+1] : 0;
+    uint32_t fragment = lead | (second<<8);
+    // Bias toward the filename while avoiding shared prefixes and extensions.
+    if (goal && length>=4) memcpy(&fragment,query+(length-4)*2/3,4);
     if (unicode) second = 128;
     for (int i=0; i<=count; i++) {
         int row = first + (start-first+count+(previous ? -i : i))%count;
@@ -724,9 +738,9 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         Line *saved = !lo && hi == _t->cols ? terminalHistoryLine(_t,row) : NULL;
         if (saved && saved->missedSearch == _searchID) continue;
         if (saved && (required || unicode)) {
-            bool possible = !saved->encoded ? cellCandidate(saved,lead,second,unicode) :
+            bool possible = !saved->encoded ? cellCandidate(saved,fragment,unicode) :
                 unicode ? unicode_candidate(saved->cells,saved->encoded,unicode) :
-                search_row(saved->cells,saved->encoded,lead,second,required,&masks,goal);
+                search_row(saved->cells,saved->encoded,fragment,required,&masks,goal);
             if (!possible) {
                 saved->missedSearch = _searchID;
                 continue;
