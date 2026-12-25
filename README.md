@@ -1,29 +1,54 @@
-<p align="center">
-  <img src="docs/jterm.png" width="112" height="112" alt="JTerm app icon">
-</p>
-
-<h1 align="center">JTerm</h1>
+<h1 align="center">
+  <img src="docs/images/jterm.webp" width="100%" alt="JTerm — Terminal for macOS by Jude Murphy">
+</h1>
 
 <p align="center">
-  <strong>A native terminal for Apple Silicon and Intel Macs</strong><br>
-  Rust text processing · Metal rendering · AppKit windows
-</p>
-
-<p align="center">
-  <a href="#performance">Benchmarks</a> ·
-  <a href="#why-jterm-is-fast">Why JTerm is fast</a> ·
   <a href="#build-and-run">Get started</a> ·
-  <a href="#working-in-jterm">Workflows</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
-  <a href="#applescript">AppleScript</a> ·
-  <a href="#inside-jterm">Inside JTerm</a>
+  <a href="#performance">Benchmarks</a> ·
+  <a href="#reliability-and-limits">Verify</a>
 </p>
 
-JTerm combines native windows, split views and searchable scrollback in one universal Mac app. On an M4 MacBook Air, JTerm found `test failed` in a colored build log with **4,096 saved rows in 0.435 ms**, down from 2.313 ms. Reading a full selection again after a live edit took **9.9 µs**.
+**JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [split the view](#working-in-jterm). Watch a build run in one pane while you search earlier output in the other. Both panes share a single shell.
+
+On an M4 MacBook Air, JTerm found `test failed` across 4,096 saved rows and the live screen in **0.435 ms**, down from 2.313 ms. [See the measurements](#performance) or [explore the implementation](#inside-jterm).
+
+## Build and run
+
+The [universal build](Makefile) targets **macOS 11 or later** on Metal-capable Intel and Apple Silicon Macs. Both slices are native and require no Rosetta. Runtime tests used an M4 on macOS 26.6.2. Intel GPUs, other Apple Silicon chips and earlier macOS versions remain untested.
+
+Install Xcode or the Command Line Tools and rustup. The repository pins Rust 1.100.0. The Rust engine links directly into the app. AppKit and Metal handle windows and drawing, and the bundled C libvterm handles terminal state and complex control sequences.
+
+```sh
+git clone https://github.com/JudeMurphy/JTerm.git
+cd JTerm
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+make -j4
+lipo -archs .build/JTerm.app/Contents/MacOS/JTerm
+open .build/JTerm.app
+```
+
+The default build uses an ad hoc signature. For the [tested signing setup](Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
+
+Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy. To roll back, quit the app and restore your saved bundle.
+
+Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
+
+### Use JBash and JUtils for a single command
+
+With local builds of [JBash](https://github.com/JudeMurphy/JBash) and [JUtils](https://github.com/JudeMurphy/JUtils), try this from the JTerm checkout. Set the two paths to your builds. The command leaves the login shell and startup files unchanged.
+
+```sh
+JBASH=/path/to/JBash/target/universal/jbash
+JUTILS=/path/to/JUtils/dist/jutils
+"$JBASH" -c 'LC_ALL=C "$1" pipe grep -aF CFBundle "$2" :: wc -l' check "$JUTILS" Info.plist
+```
 
 ## Performance
 
 ### Search, extraction and output
+
+![JTerm on Apple M4 compared with 0d0f00c. First Find is 5.32× faster in the colored log and 1.02× faster in the mixed log. First Select All extraction is 1.18× faster.](docs/images/scrollback.svg)
 
 **5.32× faster first Find on the colored log.** Every saved row contains `PASS test`. The only `test FAILED` appears on the live screen. Rust rules out saved rows missing a required character. Foundation still checks every candidate for a case-insensitive match. The separate mixed log has plain, styled and multilingual rows.
 
@@ -88,38 +113,9 @@ All five apps used a 104 × 29 grid on the same M4 Mac with 24 GB of memory and 
 
 JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing. Find can skip saved rows once a complete search has ruled them out for the same query. Rust copies printable spans directly and skips validated style codes when reading saved text. Rows that may conceal text or require complex glyph handling go through libvterm. History export and Select All share the joined text until the history changes and avoid storing a second copy of each row. Each view retains up to 1,048,576 UTF-16 units in addition to the 1 KiB per-row limit. JTerm always rereads the live screen and the line wrap where it joins the saved text. [Metal draws the visible grid in one call](#inside-jterm).
 
-## Build and run
-
-The [universal build](Makefile) targets **macOS 11 or later** on Metal-capable Intel and Apple Silicon Macs. Both slices are native and require no Rosetta. Runtime tests used an M4 on macOS 26.6.2. Intel GPUs, other Apple Silicon chips and earlier macOS versions remain untested.
-
-Install Xcode or the Command Line Tools and rustup. The repository pins Rust 1.100.0. The Rust engine links directly into the app. AppKit and Metal handle windows and drawing, and the bundled C libvterm handles terminal state and complex control sequences.
-
-```sh
-git clone https://github.com/JudeMurphy/JTerm.git
-cd JTerm
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-make -j4
-lipo -archs .build/JTerm.app/Contents/MacOS/JTerm
-open .build/JTerm.app
-```
-
-The default build uses an ad hoc signature. For the [tested signing setup](Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
-
-Launch the bundle with Finder or `open` so macOS registers it. To install, run `open .build` and drag `JTerm.app` into your Applications folder. To update a clean checkout, run `git pull --ff-only` and `make`, then quit JTerm and replace the installed copy. To roll back, quit the app and restore your saved bundle.
-
-Each new session starts `/bin/zsh` as a login shell and reads your usual startup files. JTerm sets `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=JTerm`. Press **⌘I** to check the foreground process, terminal device, grid size, history usage and working directory.
-
-### Use JBash and JUtils for a single command
-
-With local builds of [JBash](https://github.com/JudeMurphy/JBash) and [JUtils](https://github.com/JudeMurphy/JUtils), try this from the JTerm checkout. Set the two paths to your builds. The command leaves the login shell and startup files unchanged.
-
-```sh
-JBASH=/path/to/JBash/target/universal/jbash
-JUTILS=/path/to/JUtils/dist/jutils
-"$JBASH" -c 'LC_ALL=C "$1" pipe grep -aF CFBundle "$2" :: wc -l' check "$JUTILS" Info.plist
-```
-
 ## Working in JTerm
+
+[Keyboard shortcuts](#shortcuts) · [AppleScript](#applescript) · [How JTerm works](#why-jterm-is-fast)
 
 ### Read two parts of one log
 
@@ -242,3 +238,12 @@ JTerm includes a modified copy of Paul Evans’s [libvterm 0.3.3](https://launch
 Upstream archive SHA-256
 
 `09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0`
+
+---
+
+<p align="center">
+  <a href="https://github.com/JudeMurphy">Jude Murphy</a> &nbsp; / &nbsp;
+  <strong>JTerm</strong> ·
+  <a href="https://github.com/JudeMurphy/JBash">JBash</a> ·
+  <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
+</p>

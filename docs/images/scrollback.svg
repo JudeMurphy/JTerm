@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="400" viewBox="0 0 1000 400" role="img" aria-labelledby="title desc">
+<title id="title">JTerm · Scrollback · 4,096 saved rows</title>
+<desc id="desc">Median time in milliseconds on Apple M4. Lower is better. The speedup compares JTerm with 0d0f00c.</desc>
+<!-- Source: Benchmarks/selection.csv -->
+<rect width="1000" height="400" rx="18" fill="#090e1b"/>
+<g font-family="Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" fill="#f5f8ff">
+<text x="34" y="48" font-size="28" font-weight="700">Scrollback · 4,096 saved rows</text>
+<text x="34" y="79" font-size="18" fill="#becadc">Median time in milliseconds · Lower is better</text>
+<rect x="578" y="35" width="15" height="15" rx="3" fill="#75F1D3"/>
+<rect x="578" y="64" width="15" height="15" rx="3" fill="#8596b1"/>
+<g font-size="18"><text x="605" y="49">JTerm on Apple M4</text>
+<text x="605" y="78">Previous build · 0d0f00c</text></g>
+<path d="M34 107H966" stroke="#2b384d"/>
+<g font-size="15" font-weight="600" letter-spacing="1.4" fill="#aabace">
+<text x="34" y="139">OPERATION</text><text x="966" y="139" text-anchor="end">SPEEDUP</text></g>
+<path d="M196 155V366" stroke="#273246"/><text x="196" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">0</text>
+<path d="M316 155V366" stroke="#273246"/><text x="316" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">0.5</text>
+<path d="M436 155V366" stroke="#273246"/><text x="436" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">1</text>
+<path d="M556 155V366" stroke="#273246"/><text x="556" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">1.5</text>
+<path d="M676 155V366" stroke="#273246"/><text x="676" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">2</text>
+<path d="M796 155V366" stroke="#273246"/><text x="796" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">2.5</text>
+<text x="34" y="192" font-size="21" font-weight="600">Find · color</text>
+<rect x="196" y="163" width="104.45" height="18" rx="4" fill="#75F1D3"/><text x="310.45" y="179" font-size="18">0.435</text>
+<rect x="196" y="189" width="555.23" height="18" rx="4" fill="#8596b1"/><text x="761.23" y="205" font-size="18">2.313</text>
+<text x="966" y="193" text-anchor="end" fill="#75F1D3" font-size="25" font-weight="700">5.32×</text>
+<text x="34" y="266" font-size="21" font-weight="600">Find · mixed</text>
+<rect x="196" y="237" width="333.13" height="18" rx="4" fill="#75F1D3"/><text x="539.13" y="253" font-size="18">1.388</text>
+<rect x="196" y="263" width="340.84" height="18" rx="4" fill="#8596b1"/><text x="546.84" y="279" font-size="18">1.420</text>
+<text x="966" y="267" text-anchor="end" fill="#75F1D3" font-size="25" font-weight="700">1.02×</text>
+<text x="34" y="340" font-size="21" font-weight="600">Select All</text>
+<rect x="196" y="311" width="103.90" height="18" rx="4" fill="#75F1D3"/><text x="309.90" y="327" font-size="18">0.433</text>
+<rect x="196" y="337" width="123.05" height="18" rx="4" fill="#8596b1"/><text x="329.05" y="353" font-size="18">0.513</text>
+<text x="966" y="341" text-anchor="end" fill="#75F1D3" font-size="25" font-weight="700">1.18×</text>
+</g></svg>
