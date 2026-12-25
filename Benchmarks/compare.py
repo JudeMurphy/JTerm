@@ -28,6 +28,15 @@ def engine(build, color, workflows):
         yield round(median(map(float, times[1:])), 5)
 
 
+def excerpts(build):
+    for mode in ("--rgb", "--styled", "--wide", "--ultrawide"):
+        times = sp.check_output([build / "scrollback", mode], text=True).splitlines()
+        assert len(times) == 12
+        yield float(times[0])
+        yield float(times[1])
+        yield round(median(map(float, times[2:])), 5)
+
+
 def resources(rows):
     # macOS may deny process accounting even when the timing probe succeeds.
     start = next(r["cpu_total_ms"] for r in rows if r["stage"] == "p95")
@@ -69,15 +78,18 @@ if __name__ == "__main__":
     current = Path(".build")
     color = "--color" in sys.argv[2:]
     workflows = "--workflows" in sys.argv[2:]
+    styles = "--styles" in sys.argv[2:]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["pair", "build", "parser_ms", "first_find_ms", "repeat_find_ms",
                   "first_history_ms", "repeat_history_ms",
                   *(["first_color_ms"] if color else []),
                   *(["first_log_find_ms", "first_selection_ms", "repeat_selection_ms"] if workflows else []),
+                  *([f"{mode}_{metric}_ms" for mode in ("rgb", "styled", "wide", "ultrawide")
+                     for metric in ("feed", "first", "repeat")] if styles else []),
                   "pty_ms", "cursor_ms", "p95_ms",
                   "burst_cpu_ms", "peak_bytes"])
     for i in range(4):
         for path in ([current, old] if i % 2 else [old, current]):
             out.writerow([i + 1, "previous" if path == old else "universal",
-                          *engine(path, color, workflows), *terminal(path)])
+                          *engine(path, color, workflows), *(excerpts(path) if styles else []), *terminal(path)])
             sys.stdout.flush()

@@ -31,6 +31,21 @@ static void batchTests(void) {
     terminalInit(&original,7,80);
     t.limit=original.limit=153;
     char buf[65536];
+    // Color bytes exceed the width even when the cells fit. Exercise both
+    // sides of the wrap boundary, an obscured span and a split reset.
+    for (int width=79; width<=81; width++) {
+        size_t size = 0;
+        for (int j=0; j<240; j++)
+            size+=sprintf(buf+size,"\033[38;2;128;80;28m%0*d\033[0m\033[008mX\033[0m\r\n",width-1,j);
+        terminalFeed(&t,buf,size-3);
+        terminalFeed(&t,buf+size-3,3);
+        vterm_input_write(original.vt,buf,size);
+        vterm_screen_flush_damage(original.screen);
+        sameScreen(&t,&original);
+#ifndef M4TERM_REFERENCE
+        if (width==79) assert(terminalHistoryLine(&t,-2)->encoded>80);
+#endif
+    }
     const char *modes[]={"", "\033[32m", "\033[0m\033[2;5r", "\033[r\033[?1049h", "\033[?1049l", ""};
     for (int i=0; i<6; i++) {
         size_t n=snprintf(buf,sizeof buf,"%s\033[7;1Hoverwritten\r",modes[i]);

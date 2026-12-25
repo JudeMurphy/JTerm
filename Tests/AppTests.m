@@ -205,12 +205,34 @@ static void runChecks(App *app) {
             assert(search_mask(&c,1) && search_mask(&c,1)==search_mask(&lower,1));
         }
         assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
+        // Exercise every eight-byte alignment with a color split inside a match.
+        const char pair[] = "12345678a\033[31mB\033[0m";
+        for (int offset=0; offset<=8; offset++) {
+            assert(search_candidate(pair+offset,sizeof pair-1-offset,'A','b',search_mask("Ab",2)));
+            assert(!search_candidate(pair+offset,sizeof pair-1-offset,'A','z',search_mask("Az",2)));
+        }
+        assert(search_candidate("K",3,'k','K',search_mask("k",1)));
+        assert(search_candidate("Hello",5,' ','O',search_mask(" o",2)));
+        const char rgb[] = "\033[38;2;88;180;28mPASS\033[0m\033[48;5;18m test\033[0m";
+        assert(plain_row(rgb,sizeof rgb-1,direct,cols)==cols);
+        assert([[[NSString alloc] initWithCharacters:direct length:9] isEqual:@"PASS test"]);
+        for (NSString *s in @[@"\033[8;31msecret", @"\033[1;08msecret", @"\033[38;5;8mtext"])
+            assert(!plain_row(s.UTF8String,s.length,direct,cols));
         const char hidden[] = "\033[1;008msecret\033[0m";
         assert(!plain_row(hidden,sizeof hidden-1,direct,cols));
         terminalResize(t,t->rows,5);
         assert(![view.history containsString:@"fresh NEEDLE"]);
         terminalResize(t,t->rows,cols);
         assert([view.history containsString:@"fresh NEEDLE\n"]);
+        // Cached wide histories must still see new screen content and resizes.
+        for (int width=320; width<=640; width*=2) {
+            terminalResize(t,t->rows,width);
+            for (int i=0; i<2; i++) {
+                terminalFeed(t,"!",1);
+                assert([view.history isEqual:[view textInRange:view.allRows cacheRows:NO]]);
+            }
+        }
+        terminalResize(t,t->rows,cols);
         terminalClear(t);
         [view followPrompt];
         assert(![view.history containsString:@"fresh NEEDLE"]);

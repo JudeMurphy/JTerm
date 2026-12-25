@@ -90,8 +90,50 @@ pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
     mask
 }
 
+/// Probe the endpoints eight bytes at a time before constructing a full mask.
+/// High bits force Unicode handling. ASCII spaces can come from cell padding.
+///
+/// # Safety
+/// data spans len readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn search_candidate(
+    data: *const u8,
+    len: usize,
+    first: u8,
+    last: u8,
+    required: u64,
+) -> bool {
+    const HIGH: u64 = 0x8080808080808080;
+    const ONES: u64 = 0x0101010101010101;
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut a = first <= b' ';
+    let mut b = last <= b' ';
+    let has = |word: u64, c: u8| {
+        let diff = (word ^ (ONES * u64::from(c))) & !(ONES * 32);
+        diff.wrapping_sub(ONES) & !diff & HIGH != 0
+    };
+    for word in words {
+        let w = u64::from_ne_bytes(*word);
+        if w & HIGH != 0 {
+            return true;
+        }
+        a |= has(w, first);
+        b |= has(w, last);
+    }
+    for &c in rest {
+        if !c.is_ascii() {
+            return true;
+        }
+        a |= c.eq_ignore_ascii_case(&first);
+        b |= c.eq_ignore_ascii_case(&last);
+    }
+    a && b && unsafe { search_mask(data, len) } & required == required
+}
+
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
-fn simple_line(bytes: &[u8]) -> Option<usize> {
+fn simple_line(bytes: &[u8], cols: usize) -> Option<usize> {
+    let mut style_bytes = 0;
     let (mut text, mut styled) = (false, false);
     let mut i = 0;
     while i < bytes.len() {
@@ -101,7 +143,9 @@ fn simple_line(bytes: &[u8]) -> Option<usize> {
                 i += ascii(&bytes[i..]);
             }
             b'\r' if (text || i == 0) && !styled && bytes.get(i + 1) == Some(&b'\n') => {
-                return Some(i + 2);
+                // SGR changes the pen without advancing the cursor. Reserve one
+                // column to keep all possible wrapping with the full parser.
+                return (i - style_bytes < cols).then_some(i + 2);
             }
             27 if bytes.get(i + 1) == Some(&b'[') => {
                 i += 2;
@@ -118,6 +162,7 @@ fn simple_line(bytes: &[u8]) -> Option<usize> {
                 if bytes.get(i) != Some(&b'm') {
                     return None;
                 }
+                style_bytes += i - start + 3;
                 styled = i != start && &bytes[start..i] != b"0";
                 i += 1;
             }
@@ -162,10 +207,12 @@ pub unsafe extern "C" fn scan_rows(
     let offsets = unsafe { &mut *offsets };
     offsets[0] = 0;
     let (mut at, mut count, mut last_text) = (0, 0, 0);
-    // UTF-8 display width cannot exceed the byte count. Leave wrapping to libvterm.
+    // Allow bounded style overhead, but never exceed the u16 saved-row length.
+    // UTF-8 display width cannot exceed the non-SGR byte count.
+    let bound = (cols + 1025).min(u16::MAX as usize + 2);
     for end in &mut offsets[1..] {
         let rest = &bytes[at..];
-        let Some(n) = simple_line(&rest[..rest.len().min(cols + 1)]) else {
+        let Some(n) = simple_line(&rest[..rest.len().min(bound)], cols) else {
             break;
         };
         at += n;
@@ -219,12 +266,17 @@ pub unsafe extern "C" fn plain_row(
         let Some(c) = chars.next() else { break };
         width += match c {
             '\x1b' if chars.next() == Some('[') => {
-                // Saved rows have validated SGR. Defer any parameter containing
-                // 8 (including 08 and 008) so hidden text can never leak.
+                // Only a whole SGR parameter can enable concealment. Defer
+                // 8, 08 and 008 even inside color sequences, but allow 38/48.
+                let mut value = 0u16;
                 loop {
                     match chars.next() {
+                        Some('m' | ';') if value == 8 => return 0,
                         Some('m') => break,
-                        Some('0'..='7' | '9' | ';') => (),
+                        Some(';') => value = 0,
+                        Some(c @ '0'..='9') if value < 100 => {
+                            value = value * 10 + (c as u16 - b'0' as u16);
+                        }
                         _ => return 0,
                     }
                 }

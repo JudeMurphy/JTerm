@@ -7,23 +7,32 @@
 
 @implementation TerminalView (Benchmark)
 - (void)benchmark:(const char *)mode {
-    BOOL selection = !strcmp(mode,"--selection");
+    BOOL ultrawide = !strcmp(mode,"--ultrawide");
+    BOOL wide = ultrawide || !strcmp(mode,"--wide");
+    BOOL rgb = !strcmp(mode,"--rgb");
+    BOOL styled = !strcmp(mode,"--styled");
+    BOOL selection = wide || rgb || styled || !strcmp(mode,"--selection");
     BOOL find = !strcmp(mode,"--search");
     BOOL colored = selection || find || !strcmp(mode,"--color");
     static Terminal term;
     _t = &term;
-    terminalInit(_t,29,104);
+    terminalInit(_t,29,ultrawide ? 640 : wide ? 320 : 104);
     const char *prefix[] = {"log message", "\033[1;32mPASS\033[0m test", "café 日本語 Δοκιμή → "};
-    char block[64*256];
+    if (rgb || styled) prefix[1] = "\033[38;2;128;80;28mPASS\033[0m\033[48;5;18m test\033[0m";
+    int stride = styled ? 128 : 64;
+    char block[128*256];
+    uint64_t feed = 0;
     for (int i=0; i<20; i++) {
         for (int j=0; j<256; j++) {
-            char *p = block+64*j;
-            int n = snprintf(p,62,"%05d %s ",i*256+j,prefix[colored ? 1 : j%3]);
-            assert(n>0 && n<62);
-            memset(p+n,'A'+j%26,62-n);
-            memcpy(p+62,"\r\n",2);
+            char *p = block+stride*j;
+            int n = snprintf(p,stride-2,"%05d %s ",i*256+j,prefix[colored ? 1 : j%3]);
+            assert(n>0 && n<stride-2);
+            memset(p+n,'A'+j%26,stride-2-n);
+            memcpy(p+stride-2,"\r\n",2);
         }
-        terminalFeed(_t,block,sizeof block);
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        terminalFeed(_t,block,stride*256);
+        feed += clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;
     }
     if (find) {
         terminalFeed(_t,"test FAILED",11);
@@ -46,12 +55,13 @@
         // Check every cell of text after stopping the clock.
         NSMutableString *expected = [NSMutableString string];
         for (int i=20*256-HistoryLimit-28; i<20*256; i++) {
-            char fill[36] = {0};
-            memset(fill,'A'+(i%256)%26,35);
+            char fill[128] = {0};
+            memset(fill,'A'+(i%256)%26,stride-2-7-strlen(prefix[1]));
             [expected appendFormat:@"%05d PASS test %s\n",i,fill];
         }
         [expected appendString:@"NeeDle"];
         assert([text isEqual:expected]);
+        if (wide || rgb || styled) printf("%.4f\n",feed*1e-6);
         printf("%.4f\n",elapsed*1e-6);
         if (selection) {
             for (int i=0; i<10; i++) @autoreleasepool {
