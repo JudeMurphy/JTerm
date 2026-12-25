@@ -20,13 +20,26 @@ static void checkUnicodeFilter(void) {
     terminalInit(&expanded,2,12);
     for (int c=32; c<127; c++) [ascii appendFormat:@"%c",c];
     // Check every scalar in the filter's range against Foundation on this OS.
-    for (uint32_t c=0x2600; c<=0x1faff; c++) @autoreleasepool {
+    for (uint32_t c=128; c<=0x1faff; c++) @autoreleasepool {
         if (c>=0xd800 && c<=0xdfff) continue;
         unichar units[2] = {c};
         if (c>0xffff) CFStringGetSurrogatePairForLongCharacter(c,units);
         NSString *s = [NSString stringWithCharacters:units length:c>0xffff ? 2 : 1];
         const char *bytes = s.UTF8String;
         if (!bytes) continue;
+        // Every scalar the ASCII filter can rule out must retain all of
+        // Foundation's possible case-folded and canonical ASCII characters.
+        if (!search_candidate(bytes,strlen(bytes),0,0,UINT64_MAX)) {
+            NSString *folded = [s stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+            for (NSString *form in @[s.decomposedStringWithCanonicalMapping, folded.decomposedStringWithCanonicalMapping]) {
+                for (NSUInteger i=0; i<form.length; i++) {
+                    unichar unit = [form characterAtIndex:i];
+                    if (unit<=32 || unit>=128) continue;
+                    char byte = unit;
+                    assert(search_candidate(bytes,strlen(bytes),0,0,search_mask(&byte,1)));
+                }
+            }
+        }
         uint32_t probe = unicode_probe(bytes,strlen(bytes));
         if (!probe) continue;
         assert(unicode_candidate(bytes,strlen(bytes),probe));
@@ -83,6 +96,45 @@ static void checkUnicodeFilter(void) {
         assert(!unicode_candidate(sample,65,0x274c));
         sample[i]=(char)0x8c;
         assert(unicode_candidate(sample,65,0x274c));
+    }
+}
+
+static void checkSearchMask(void) {
+    uint64_t error = search_mask("error",5);
+    for (int width=3; width<=32; width++) {
+        char needle[32];
+        memset(needle,'Q',width);
+        for (int i=0; i+width<=81; i++) {
+            char row[81];
+            memset(row,'x',sizeof row);
+            memset(row+i,'q',width);
+            assert(plain_candidate(row,sizeof row,needle,width));
+            row[i]='y';
+            assert(!plain_candidate(row,sizeof row,needle,width));
+            row[i]=27;
+            assert(plain_candidate(row,sizeof row,needle,width));
+        }
+    }
+    assert(plain_candidate("yes",3,"yes   ",6));
+    assert(plain_candidate("A",1,"A",1));
+    assert(plain_candidate("x",1,"123456789012345678901234567890123",33));
+    assert(plain_candidate("K",3,"kelvin",6));
+    assert(!plain_candidate("profiles",8,"error",5));
+    for (NSString *s in @[@"✅ PASS 日本語", @"café Δοκιμή →", @"成功", @"테스트"])
+        assert(!search_candidate(s.UTF8String,strlen(s.UTF8String),'r','o',error));
+    for (NSString *s in @[@"✅ eRRor", @"eRR\033[31moR", @"ERR\u0301OR", @"☃ ERROR"])
+        assert(search_candidate(s.UTF8String,strlen(s.UTF8String),'r','o',error));
+    for (NSString *s in @[@"Straße", @"ſomething", @"oﬃce", @"Kelvin", @"İ", @"Å", @"Å",
+                          @"Ελληνικά TEST", @"✅ 日本語 ErRoR", @"profiles", @"HELLO", @"écho"]) {
+        const char *bytes = s.UTF8String;
+        for (NSString *q in @[@"ss", @"STRASSE", @"some", @"office", @"KELVIN", @"I", @"A", @"echo",
+                              @"test", @"Error", @"hello", @"profiles", @"FILE"]) {
+            if ([s rangeOfString:q options:NSCaseInsensitiveSearch].location==NSNotFound) continue;
+            const char *key = q.UTF8String;
+            NSUInteger i = (q.length-1)/2;
+            assert(search_candidate(bytes,strlen(bytes),key[i],key[i+1],search_mask(key,q.length)));
+            assert(plain_candidate(bytes,strlen(bytes),key,q.length));
+        }
     }
 }
 
@@ -236,6 +288,9 @@ static void runChecks(App *app) {
             else if (i==69) [log appendString:@"same low surrogate 🪨 ⚠️\r\n"];
             else if (i==70) [log appendString:@"\033[31m🚨\033[0m ALARM\r\n"];
             else if (i==71) [log appendString:@"reviewer 👩‍💻 done\r\n"];
+            else if (i==72) [log appendString:@"Compiling profiles_1111 v0.12.3\r\n"];
+            else if (i==73) [log appendString:@"日本語 build eRrOr\r\n"];
+            else if (i==74) [log appendString:@"final ERROR\r\n"];
             else [log appendFormat:@"log row %d\r\n",i];
         }
         NSData *bytes = [log dataUsingEncoding:NSUTF8StringEncoding];
@@ -273,7 +328,15 @@ static void runChecks(App *app) {
                 assert([[view textInRange:match] isEqual:needle]);
             }
         }
+        [view setValue:@"error" forKey:@"query"];
+        [view followPrompt];
+        for (NSString *expected in @[@"eRrOr", @"ERROR", @"eRrOr"]) {
+            [view findPrevious:NO];
+            match = [[view valueForKey:@"selection"] rangeValue];
+            assert([[view textInRange:match] isEqual:expected]);
+        }
         checkUnicodeFilter();
+        checkSearchMask();
         checkCombiningRows();
         [view followPrompt];
         // Search again after a full turn of the history ring. Previously negative

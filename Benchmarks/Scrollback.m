@@ -16,10 +16,12 @@
     BOOL live = !strcmp(mode,"--live");
     BOOL viewport = live || !strcmp(mode,"--viewport");
     BOOL section = !strcmp(mode,"--section");
-    BOOL build = !strcmp(mode,"--build");
+    BOOL progress = !strcmp(mode,"--progress");
+    BOOL build = progress || !strcmp(mode,"--build");
     BOOL marker = !strcmp(mode,"--marker");
     BOOL changes = !strcmp(mode,"--changes");
-    BOOL symbols = changes || !strcmp(mode,"--symbols");
+    BOOL status = !strcmp(mode,"--status");
+    BOOL symbols = changes || status || !strcmp(mode,"--symbols");
     BOOL navigate = !strcmp(mode,"--navigate");
     BOOL selection = wide || rgb || styled || emoji || decomposed || !strcmp(mode,"--selection");
     BOOL find = build || marker || symbols || !strcmp(mode,"--search");
@@ -39,7 +41,7 @@
         size_t used = 0;
         for (int j=0; j<256; j++) {
             if (build) {
-                int n = snprintf(block+used,sizeof block-used,"   Compiling core_utils_%05d v0.%d.%d\r\n",i*256+j,i,j);
+                int n = snprintf(block+used,sizeof block-used,"   Compiling %s_%05d v0.%d.%d\r\n",progress ? "profiles" : "core_utils",i*256+j,i,j);
                 assert(n>0 && n<sizeof block-used);
                 used += n;
                 continue;
@@ -73,9 +75,9 @@
         return;
     }
     if (find) {
-        NSString *last = build ? @"ERROR" : marker || symbols ? @"❌" : @"test FAILED";
+        NSString *last = build || status ? @"ERROR" : marker || symbols ? @"❌" : @"test FAILED";
         terminalFeed(_t,last.UTF8String,strlen(last.UTF8String));
-        _query = build ? @"error" : marker || symbols ? last : @"test failed";
+        _query = build || status ? @"error" : marker || symbols ? last : @"test failed";
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         [self findPrevious:NO];
         uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start;

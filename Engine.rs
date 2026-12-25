@@ -82,16 +82,16 @@ pub unsafe extern "C" fn unicode_probe(data: *const u8, len: usize) -> u32 {
     let Ok(query) = core::str::from_utf8(bytes) else {
         return 0;
     };
-    match query.chars().next() {
-        Some(
-            c @ ('\u{2600}'..='\u{2775}' | '\u{1f300}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1faff}'),
-        ) => c as u32,
-        Some(
-            '\u{3041}'..='\u{3096}'
-            | '\u{30a1}'..='\u{30fa}'
-            | '\u{3400}'..='\u{9fff}'
-            | '\u{ac00}'..='\u{d7a3}',
-        ) => 128,
+    query.chars().next().map_or(0, unicode_class)
+}
+
+fn unicode_class(c: char) -> u32 {
+    match c {
+        '\u{2600}'..='\u{2775}' | '\u{1f300}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1faff}' => c as u32,
+        '\u{3041}'..='\u{3096}'
+        | '\u{30a1}'..='\u{30fa}'
+        | '\u{3400}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}' => 128,
         _ => 0,
     }
 }
@@ -109,24 +109,30 @@ pub unsafe extern "C" fn unicode_candidate(data: *const u8, len: usize, probe: u
     }
 }
 
+const fn ascii_mask(bytes: &[u8]) -> u64 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !b.is_ascii() {
+            return u64::MAX;
+        }
+        if b > b' ' {
+            mask |= 1 << ((b & 31) | ((b & 64) >> 1));
+        }
+        i += 1;
+    }
+    mask
+}
+
 /// Necessary ASCII characters for a match, ignoring case and cell padding.
-/// SGR bytes can only add candidates. Unicode always needs Foundation.
+/// SGR bytes and punctuation collisions can only add candidates.
 ///
 /// # Safety
 /// data spans len readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
-    let mut mask = 0;
-    for &b in unsafe { core::slice::from_raw_parts(data, len) } {
-        if !b.is_ascii() {
-            return u64::MAX;
-        }
-        if b > b' ' {
-            // Drop the ASCII case bit. Punctuation collisions are harmless.
-            mask |= 1 << ((b & 31) | ((b & 64) >> 1));
-        }
-    }
-    mask
+    ascii_mask(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
 // Adjacent printable characters can only be separated by SGR. Treat escapes
@@ -197,7 +203,58 @@ pub unsafe extern "C" fn search_candidate(
     required: u64,
 ) -> bool {
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
-    possible_pair(bytes, first, second) && unsafe { search_mask(data, len) } & required == required
+    if !possible_pair(bytes, first, second) {
+        return false;
+    }
+    let seen = ascii_mask(bytes);
+    if seen != u64::MAX {
+        return seen & required == required;
+    }
+    unicode_letters(bytes, required)
+}
+
+// Keep UTF-8 validation and its stack frame off the ordinary ASCII path.
+#[inline(never)]
+fn unicode_letters(bytes: &[u8], required: u64) -> bool {
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return true;
+    };
+    let mut seen = 0;
+    for c in text.chars() {
+        seen |= match c {
+            '\0'..=' ' => 0,
+            '!'..='\x7f' => ascii_mask(&[c as u8]),
+            // Include every potential Latin-1 base letter, including ß → ss.
+            'À'..='ÿ' => ascii_mask(b"aceinosuy"),
+            'Α'..='Ρ' | 'Σ'..='ώ' | '←'..='↙' => 0,
+            _ if unicode_class(c) != 0 => 0,
+            // Combining marks, Kelvin sign, ligatures and unknowns need Foundation.
+            _ => return true,
+        };
+    }
+    seen & required == required
+}
+
+/// Reject false hits only for short unstyled ASCII strings. Controls,
+/// non-ASCII text and queries that could match padding stay with Foundation.
+///
+/// # Safety
+/// Both buffers span their respective readable byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn plain_candidate(
+    data: *const u8,
+    len: usize,
+    query: *const u8,
+    size: usize,
+) -> bool {
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let needle = unsafe { core::slice::from_raw_parts(query, size) };
+    !(3..=32).contains(&size)
+        || ascii(bytes) < len
+        || !needle.iter().all(u8::is_ascii_graphic)
+        || bytes
+            .windows(size)
+            .any(|part| part.eq_ignore_ascii_case(needle))
 }
 
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.

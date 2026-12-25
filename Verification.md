@@ -4,11 +4,53 @@
 
 The ARM64 and x86_64 executables share a macOS 11.0 deployment target. Both passed architecture and code signature checks. The ARM64 slice ran on a 10-core M4 with 24 GiB, macOS 26.6.2 (25G83), Xcode 26.4 and Rust 1.100.0 on December 25, 2026. No other hardware was exercised.
 
-### Symbol searches in multilingual logs
+### Finding words in build and test logs
 
-[Four alternating pairs](Benchmarks/symbols.csv) compare the current build (`universal`) with [4c267f2](https://github.com/JudeMurphy/JTerm/commit/4c267f2) (`previous`). Both builds ran the same [benchmark source](Benchmarks/Scrollback.m), input and compiler settings. The [four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. The README compares them with [earlier sessions of other terminals](Benchmarks/earlier-terminals.csv) on this Mac.
+[Four alternating pairs](Benchmarks/letters.csv) compare the current build (`universal`) with [65d434c](https://github.com/JudeMurphy/JTerm/commit/65d434c) (`previous`). Both builds use the same [benchmark driver](Benchmarks/Scrollback.m), compiler settings and inputs. Each process loads 5,120 rows into a 104 × 29 terminal with 4,096 saved lines. Search times exclude generating the log, painting the screen and sending keystrokes. The driver verifies the selected text after each timed search.
 
-| In-process median | 4c267f2 | Current | Speedup |
+| In-process median | 65d434c | Current | Speedup |
+| --- | ---: | ---: | ---: |
+| Find `error` in an ASCII build log | 82.00 µs | 80.05 µs | 1.02× |
+| Find `error` with near matches on every build line | 2,225.60 µs | 462.80 µs | 4.81× |
+| Find `error` in multilingual test output | 2,783.75 µs | 586.65 µs | 4.75× |
+| Find `test failed` in colored ASCII output | 83.75 µs | 80.35 µs | 1.04× |
+| Visit eight failures forward and back in a mixed log | 1,313.38 µs | 294.13 µs | 4.47× |
+| Find `needle` in a mixed log | 1,318.94 µs | 279.44 µs | 4.72× |
+| Read that history immediately after Find | 250.31 µs | 420.23 µs | 0.60× |
+| Find `needle` and read that history, combined | 1,569.25 µs | 695.38 µs | 2.26× |
+
+The first history read after Find was slower. Search now skips rows it can rule out before converting their text to UTF-16. A later history request must do that work. The combined row takes the median of each process’s sum of `first_find_ms` and `first_history_ms`. All ratios use unrounded values. Small differences can reflect run-to-run variation.
+
+`--build` lists numbered `core_utils` packages. `--progress` uses `profiles` packages, so every name contains both `ro` and all the letters in `error`. `--status` uses a colored `PASS` label, a check mark and Japanese path text. Each mode adds one final `ERROR` and searches from the oldest saved row. The multilingual test and the near matches exercise different filters. Foundation confirms all successful searches.
+
+[Four PTY sessions](Benchmarks/pty-current.csv) ran separately on the current build. The README compares these measurements with [earlier runs of other terminals](Benchmarks/earlier-terminals.csv) on this same Mac. This comparison covers terminal input and cursor response. It does not exercise Find.
+
+### Current search checks
+
+The GUI tests compare the Rust filters with Foundation’s case-insensitive search, canonical decomposition and case folding. For each scalar in the ranges handled by the new filter, every possible ASCII letter in its normalized forms must remain eligible. Cases include sharp s, long s, ligatures, Kelvin signs, composed accents, combining marks, color changes and malformed UTF-8. Other tests place matches differing only in case at every offset that fits in an 81-byte row, for lengths 3 through 32. The GUI checks that Find passes a near match, selects two real hits in order and wraps to the first.
+
+On the M4, `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed. Both Rust sources passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Packaging and code signatures passed for both architectures. Intel execution and older versions of Foundation remain unverified.
+
+### Reproduce the current measurements
+
+```sh
+make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
+old=$(mktemp -d "$PWD/.build/old.XXXXXX")
+git archive 65d434c | tar -xf - -C "$old"
+cp Benchmarks/Scrollback.m "$old/Benchmarks/"
+make -C "$old" -j4 .build/parser .build/scrollback
+.build/compare "$old/.build" --engine > .build/letters.csv
+for run in 1 2 3 4; do
+    printf '%s,' "$run"
+    .build/compare .build --pty
+done
+```
+
+### Earlier symbol searches in multilingual logs
+
+[Four alternating pairs](Benchmarks/symbols.csv) compare 65d434c (`universal`) with [4c267f2](https://github.com/JudeMurphy/JTerm/commit/4c267f2) (`previous`). Both builds ran the same benchmark source, input and compiler settings. The [four PTY sessions](Benchmarks/pty-symbols.csv) ran separately on 65d434c.
+
+| In-process median | 4c267f2 | 65d434c | Speedup |
 | --- | ---: | ---: | ---: |
 | First Find for `❌` after multilingual tests | 8,700.25 µs | 90.45 µs | 96.19× |
 | Four different searches in that log, total | 35,461.25 µs | 278.60 µs | 127.28× |
@@ -21,13 +63,15 @@ The two ASCII workloads were slower. The CSV also includes parsing, navigation a
 
 For selected symbols that retain their identity under case folding and canonical decomposition, a UTF-8 row must contain the symbol’s final byte. An unrelated character can share that byte. JTerm checks the resulting UTF-16 text and lets Foundation confirm the complete match. Gains depend on how often other characters pass these filters. Queries beginning with kana, Han or Hangul keep the broader non-ASCII check.
 
-### Current search checks
+### Search checks on 65d434c
 
 The app test exercises all 2,417 exact probes in libvterm cells. It places a zero-width joiner before each symbol and a variation selector after it, then checks the saved glyph and the candidate filter. Each symbol stays unchanged under Foundation case folding and canonical decomposition. The test also checks every other Unicode scalar for a mapping into those symbols. The GUI checks include hidden markers, a joined emoji sequence, two scalars sharing a low surrogate and multiple queries in the same session.
 
 On this M4, `make test`, `make check-app`, `make sanitize`, `Tests/Build.sh` and `Tests/Leaks.sh` passed. Both Rust sources passed rustfmt and Clippy with warnings denied. The C sanitizer test covered 100,000 fragmented writes. The engine, 30-session comparison and full GUI leak scans each reported zero leaked bytes. Packaging and code signatures passed for both architectures. Intel execution remains unverified.
 
-### Reproduce the current measurements
+### Reproduce the earlier symbol measurements
+
+Start from 65d434c for the earlier benchmark and its driver.
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare

@@ -12,7 +12,7 @@
 
 **JTerm is a native terminal for Intel and Apple Silicon Macs.** Press **⌘D** to [split the view](#working-in-jterm). Watch a build run in one pane while you search earlier output in the other. Both panes share a single shell.
 
-On an M4 MacBook Air, JTerm processed **24.5 MiB at 99.5 MiB/s** through the pseudo-terminal. That’s **1.13× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
+On an M4 MacBook Air, JTerm processed **24.5 MiB at 95.0 MiB/s** through the pseudo-terminal. That’s **1.08× Ghostty’s throughput** for the same output in separate runs on this Mac. [Compare all five terminals](#terminal-output-and-response).
 
 ## Build and run
 
@@ -64,61 +64,65 @@ JTerm results are medians of four runs per workload using the ARM64 slice of the
 
 ### Terminal output and response
 
-JTerm processed **401,408 lines in 246.18 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
+JTerm processed **401,408 lines in 258.01 ms** across 21 bursts of plain text, colored output and UTF-8 on a 104 × 29 grid. Each burst starts at the first write to the pseudo-terminal (PTY) and ends at the cursor reply. Timing excludes shell commands and display latency.
 
-![For 24.5 MiB of terminal output, JTerm delivered 1.11× the throughput of Rio, 1.13× Ghostty, 1.87× kitty and 3.68× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
+![For 24.5 MiB of terminal output, JTerm delivered 1.06× the throughput of Rio, 1.08× Ghostty, 1.78× kitty and 3.51× Apple Terminal. The same M4 ran the competitors separately. Apple Terminal had one session. The other apps had four.](docs/images/throughput.svg)
 
 The chart compares [JTerm’s current runs](Benchmarks/pty-current.csv) with [earlier runs of the other terminals](Benchmarks/earlier-terminals.csv) on the same M4. Each app received the same output on the same grid. Apple Terminal’s single session is a reference. The other figures use four-session medians. [Test conditions](Verification.md#test-conditions).
 
 | Workload | Result |
 | --- | ---: |
-| PTY throughput for 24.5 MiB | **99.5 MiB/s** |
-| Idle cursor reply | 67.63 µs |
-| Idle cursor reply, p95 | 84.83 µs |
-| Terminal CPU during burst test | 417.17 ms |
-| Peak terminal memory footprint | 128.21 MiB |
-| Parse the same 24.5 MiB in memory | 22.98 ms |
+| PTY throughput for 24.5 MiB | **95.0 MiB/s** |
+| Idle cursor reply | 68.69 µs |
+| Idle cursor reply, p95 | 89.42 µs |
+| Terminal CPU during burst test | 463.02 ms |
+| Peak terminal memory footprint | 128.20 MiB |
+| Parse the same 24.5 MiB in memory | 22.29 ms |
 
 Each session measured 101 idle cursor replies. The p95 value is the median of the four session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
 ### Search and scrollback
 
-Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Single searches find a match on the last row. The navigation test visits eight failures in the mixed log, then steps backward eight times. The build log lists numbered packages and versions. The mixed log combines plain, colored and multilingual text.
+Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Single searches find a match on the last row. The navigation test visits eight failures in the mixed log, then steps backward eight times. The build logs list numbered packages and versions. In the second build log, each package name contains `ro` and all the letters in `error`. The mixed log combines plain, colored and multilingual text.
 
 | Operation at 104 columns | First call | Repeat |
 | --- | ---: | ---: |
-| Find `error` in a build log | 0.091 ms | — |
-| Find `test failed` in a colored log | 0.083 ms | — |
-| Find `❌` after colored ASCII test output | 90.10 µs | — |
-| Find `❌` after multilingual test output | 90.45 µs | — |
-| Find `❌`, `⚠`, `🛑` and `🚨` in the multilingual log, total | 278.60 µs | — |
-| Find `needle` in a mixed log | 1.294 ms | 76.25 ns |
-| Walk eight hits forward and back in a mixed log | 1.321 ms | 0.761 µs |
-| Read colored log history | 0.339 ms | — |
-| Read the colored log after Select All | 0.335 ms | 9.80 µs |
-| Read a colored emoji log after Select All | 0.385 ms | 9.08 µs |
-| Read mixed log history after Find, unchanged on repeat | 0.263 ms | 16.00 ns |
-| Read the visible screen, unchanged on repeat | 8.21 µs | 23.00 ns |
-| Read the visible screen, edited on repeat | 8.21 µs | 2.93 µs |
-| Read a 1,024-row selection, unchanged on repeat | 0.126 ms | 17.25 ns |
-| Read a log with decomposed accents after Select All | 0.418 ms | 8.95 µs |
+| Find `error` in a build log | 0.080 ms | — |
+| Find `error` in a build log with many near matches | 0.463 ms | — |
+| Find `error` after multilingual tests | 0.587 ms | — |
+| Find `test failed` in a colored log | 0.080 ms | — |
+| Find `❌` after colored ASCII test output | 78.15 µs | — |
+| Find `❌` after multilingual test output | 79.05 µs | — |
+| Find `❌`, `⚠`, `🛑` and `🚨` in the multilingual log, total | 252.20 µs | — |
+| Find `needle` in a mixed log | 0.279 ms | 77.50 ns |
+| Walk eight hits forward and back in a mixed log | 0.294 ms | 0.698 µs |
+| Read colored log history | 0.356 ms | — |
+| Read the colored log after Select All | 0.345 ms | 9.55 µs |
+| Read a colored emoji log after Select All | 0.387 ms | 8.90 µs |
+| Read mixed log history after Find, unchanged on repeat | 0.420 ms | 16.50 ns |
+| Read the visible screen, unchanged on repeat | 8.38 µs | 23.00 ns |
+| Read the visible screen, edited on repeat | 8.10 µs | 2.90 µs |
+| Read a 1,024-row selection, unchanged on repeat | 0.129 ms | 16.50 ns |
+| Read a log with decomposed accents after Select All | 0.410 ms | 8.85 µs |
 
 | Select All workload | Parse input | First read | Repeat read |
 | --- | ---: | ---: | ---: |
-| 104 columns · RGB · 64 bytes per row | 0.542 ms | 0.335 ms | 6.65 µs |
-| 104 columns · RGB · 128 bytes per row | 0.573 ms | 0.568 ms | 14.35 µs |
-| 320 columns · green PASS · 64 bytes per row | 0.786 ms | 1.091 ms | 13.38 µs |
-| 640 columns · green PASS · 64 bytes per row | 1.216 ms | 0.761 ms | 17.13 µs |
+| 104 columns · RGB · 64 bytes per row | 0.575 ms | 0.336 ms | 6.40 µs |
+| 104 columns · RGB · 128 bytes per row | 0.585 ms | 0.565 ms | 14.05 µs |
+| 320 columns · green PASS · 64 bytes per row | 0.808 ms | 1.110 ms | 12.95 µs |
+| 640 columns · green PASS · 64 bytes per row | 1.270 ms | 0.749 ms | 16.73 µs |
 
 The edited screen and Select All tests add one character before each repeat. Unchanged screen, selection and mixed history reads use ten batches of 32 calls. The repeated `needle` search uses the same batching, clearing the selection each time. Other repeats use ten runs. These timings measure in-process work and exclude drawing, AppleScript transport, clipboard transfers, file I/O and printing. A dash marks an unmeasured case.
 
-[Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/symbols.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
+[Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/letters.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
 
 ## Why JTerm is fast
 
 JTerm reads the next chunk of shell output while it parses the current one. Rust scans 16 bytes at a time with NEON on Apple Silicon and SSE2 on Intel. When a build log scrolls by, JTerm can store entire lines as text and wait to decode them until you need them for scrolling, search or resizing.
 
-For ASCII searches, Find checks adjacent letters before decoding saved text, allowing for color changes between letters. For queries beginning with a symbol such as `❌`, Rust can rule out a row if it lacks a required UTF-8 byte. For kana, Han and Hangul, it only skips ASCII rows so equivalent spellings remain eligible. Foundation confirms each new match. Each pane remembers up to 32 successful search steps for the current query, starting selection and direction. New input, a reset, a resize or any change in saved rows clears those steps.
+For ASCII searches, Find checks adjacent letters before decoding saved text, allowing for color changes between letters. On plain ASCII rows, Rust can check an entire 3–32 byte query without spaces. On multilingual rows, it can skip a row missing a required letter while keeping possible case-folded matches such as `ß` and `ss` for Foundation.
+
+For queries beginning with a symbol such as `❌`, Rust can rule out a row if it lacks a required UTF-8 byte. For kana, Han and Hangul, it only skips ASCII rows so equivalent spellings remain eligible. Foundation confirms each new match. Each pane remembers up to 32 successful search steps for the current query, starting selection and direction. New input, a reset, a resize or any change in saved rows clears those steps.
 
 Rust copies printable spans directly to UTF-16 and skips validated style codes when reading saved text. It can preserve a single combining accent after an ASCII base, as in decomposed file names. Rows that may conceal text or require complex glyph handling go through libvterm.
 
@@ -215,7 +219,7 @@ make .build/throughput .build/parser .build/scrollback
 .build/throughput .build
 .build/parser
 .build/scrollback
-for mode in build marker symbols changes navigate color search selection emoji decomposed viewport live section rgb styled wide ultrawide; do
+for mode in build progress status marker symbols changes navigate color search selection emoji decomposed viewport live section rgb styled wide ultrawide; do
   .build/scrollback "--$mode"
 done
 ```

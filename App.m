@@ -297,6 +297,7 @@ extern uint64_t search_mask(const void *, size_t);
 extern uint32_t unicode_probe(const void *, size_t);
 extern bool unicode_candidate(const void *, size_t, uint32_t);
 extern bool search_candidate(const void *, size_t, uint8_t, uint8_t, uint64_t);
+extern bool plain_candidate(const void *, size_t, const void *, size_t);
 extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
@@ -723,7 +724,8 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
         if (saved && (required || unicode)) {
             bool possible = !saved->encoded ? cellCandidate(saved,lead,second,unicode) :
                 unicode ? unicode_candidate(saved->cells,saved->encoded,unicode) :
-                search_candidate(saved->cells,saved->encoded,lead,second,required);
+                search_candidate(saved->cells,saved->encoded,lead,second,required) &&
+                plain_candidate(saved->cells,saved->encoded,query,length);
             if (!possible) {
                 saved->missedSearch = _searchID;
                 continue;
