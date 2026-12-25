@@ -59,6 +59,7 @@ static VTermModifier modifiers(NSEvent *e) {
     TerminalView *_top;
     CALayer *_divider;
     BOOL _mirror;
+    BOOL _directoryUpdatePending;
     int _mirrorOffset;
 }
 
@@ -511,6 +512,15 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 }
 
 - (void)sessionUpdated {
+    if (!_mirror && !_directoryUpdatePending) {
+        // Coalesce output bursts so we don't query the shell for every PTY read.
+        _directoryUpdatePending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            self->_directoryUpdatePending = NO;
+            NSString *path = self.session.directory.stringByAbbreviatingWithTildeInPath;
+            if (![self.window.subtitle isEqual:path]) self.window.subtitle = path;
+        });
+    }
     [self syncHistory];
     if (_t->bell) {
         _t->bell = false;

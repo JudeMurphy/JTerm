@@ -224,6 +224,7 @@ static void runChecks(App *app) {
     assert(view.session);
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     assert(([parent.title isEqual:[NSString stringWithFormat:@"JTerm v%@",version]]));
+    assert([parent.subtitle isEqual:@"~"]);
     [view.session send:@"printf 'M4-%s\\n' CHECK\r"];
     tick(.2);
     assert([view.history containsString:@"M4-CHECK"]);
@@ -259,6 +260,7 @@ static void runChecks(App *app) {
     [view.session send:@"cd /private/tmp\r"];
     tick(.15);
     assert([view.session.directory isEqual:@"/private/tmp"]);
+    assert([parent.subtitle isEqual:@"/private/tmp"]);
     NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JTermChecks.terminal"]];
     NSError *err = nil;
     assert(writeProfile(defaultProfile(),file,&err));
