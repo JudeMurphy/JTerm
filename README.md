@@ -11,16 +11,16 @@
   <a href="#reliability-and-limits">Verify</a>
 </p>
 
-**JTerm is a native macOS terminal with a Rust engine for Intel and Apple Silicon.** Press **⌘D** to [watch a build and search its history](#read-two-parts-of-one-log) in two views of one shell. Press **⌘T** for a separate shell.
+**JTerm is a native macOS terminal with a Rust engine for Intel and Apple Silicon.** Press **⌘D** to [watch a build and scroll back to the first error](#read-two-parts-of-one-log) in two views of one shell. Press **⌘F** to [find a path across color changes](#find-a-path-in-colored-output) or **⌘T** for a separate shell.
 
 | M4 MacBook Air | JTerm median | Test details |
 | --- | ---: | --- |
 | [Process 24.5 MiB of output](#terminal-output-and-response) | **120.3 MiB/s** | 1.37× Ghostty · 4.45× Apple Terminal |
-| [Find `src/lib.rs` in colored search results](#search-and-scrollback) | **0.095 ms** | First search across 4,096 saved rows and the screen |
+| [Find `src/lib.rs` among colored paths](#search-and-scrollback) | **0.095 ms** | First search across 4,096 saved rows and the screen |
 | [Find `error` in multilingual output](#search-and-scrollback) | **0.578 ms** | First search, match on the last row |
 | [Navigate a mixed build log](#search-and-scrollback) | **0.286 ms** | Eight forward and eight backward searches |
 
-The terminals ran separately on the same Mac. The throughput test ends at the cursor reply. The search tests measure JTerm alone and exclude keystrokes and drawing.
+Only the throughput row compares terminals. They ran in separate sessions on the same Mac, timed through the cursor reply. The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the path test](#time-a-path-search) from the checkout.
 
 ## Build and run
 
@@ -45,13 +45,15 @@ Each new session starts `/bin/zsh` as a login shell and reads your usual startup
 
 ### Find a path in colored output
 
-Run this in JTerm to print a path that changes color halfway through.
+Open a fresh tab with **⌘T** so there are no earlier matches. Run this command to change color between `src/` and `lib.rs`.
 
 ```sh
 printf 'crates/main/\033[35msrc/\033[36mlib.rs\033[0m:18:pub fn build() {}\n'
 ```
 
-Press **⌘F**, type `src/LIB.rs` and press **Return**. Find selects `src/lib.rs` across the color change. Matching ignores case and works within one display row. If a long path wraps, search for its filename and check the surrounding text.
+Press **⌘F**, type `src/LIB.rs` and press **Return**. Find selects `src/lib.rs` across the color change. Use **⌘G** for the next match or **⇧⌘G** for the previous one. **Esc** dismisses the search field.
+
+Find ignores case and searches one display row at a time. If a path wraps, search for the filename and check the surrounding text.
 
 ## Agent skill
 
@@ -136,13 +138,25 @@ Each test feeds 5,120 rows into a 29-row terminal with 4,096 saved rows. Find se
 | 320 columns · green PASS · 64 bytes per row | 0.737 ms | 0.435 ms | 12.38 µs |
 | 640 columns · green PASS · 64 bytes per row | 1.118 ms | 0.657 ms | 16.03 µs |
 
-The [path benchmark](Benchmarks/Scrollback.m) prints 5,120 near matches containing `src/lib_test.rs`, then appends `crates/main/src/lib.rs:18:pub fn build() {}`. It searches for `src/LIB.rs` and checks that the selected text is `src/lib.rs`. Both variants print the same text. Only the preceding results change color.
-
 Find can skip saved rows without decoding them. If you then read the full history, JTerm decodes those rows on demand. [Finding `needle` and reading the mixed log](Verification.md#searching-similar-strings-and-reading-wide-rows) took **0.675 ms** together, using the median of the combined time in each run.
 
 The edited screen and Select All tests add one character before each repeat. Unchanged screen, selection and mixed history reads use ten batches of 32 calls. The repeated `needle` search uses the same batching, clearing the selection each time. Other repeats use ten runs. These timings measure in-process work and exclude drawing, AppleScript transport, clipboard transfers, file I/O and printing. A dash marks an unmeasured case.
 
 [Terminal data](Benchmarks/pty-current.csv) · [Parser and scrollback data](Benchmarks/fragments.csv) (`universal` rows) · [Reproduce the benchmarks](#reproduce-the-benchmarks)
+
+### Time a path search
+
+From the checkout, run the [scrollback test](Benchmarks/Scrollback.m) without opening a window.
+
+```sh
+make .build/scrollback
+.build/scrollback --paths
+.build/scrollback --files
+```
+
+Each `scrollback` run prints the time for the first search in **milliseconds**. The table reports the median of four runs. Both modes feed 5,120 near matches containing `src/lib_test.rs`, then a single plain `crates/main/src/lib.rs:18:pub fn build() {}` line. The test searches for `src/LIB.rs` and checks that Find selected exactly `src/lib.rs`.
+
+`--paths` colors the preceding results. `--files` leaves them plain. The [interactive example](#find-a-path-in-colored-output) puts a color change inside the match itself.
 
 ## Why JTerm is fast
 
@@ -202,11 +216,12 @@ Drag files from Finder to insert shell-quoted paths. JTerm asks before pasting t
 | Find · Next match · Previous match | ⌘F · ⌘G · ⇧⌘G |
 | Add mark · Previous mark · Next mark | ⌘U · ⌘[ · ⌘] |
 | Oldest output · Live prompt | ⌘Home · ⌘End |
+| Scroll one row | ⌥⌘Page Up or ⌥⌘Page Down |
 | Scroll by page · Clear scrollback | ⌘Page Up or ⌘Page Down · ⌘K |
 | Select all · Copy · Paste | ⌘A · ⌘C · ⌘V |
 | Select a word · Select a row | Double-click · Triple-click |
 | Export text · Print | ⌘S · ⌘P |
-| Larger text · Smaller text · Reset size | ⌘+ · ⌘− · ⌘0 |
+| Larger text · Smaller text · Reset size | ⌘= or ⌘+ · ⌘− · ⌘0 |
 | Move by word · Interrupt · Send EOF | ⌥← or ⌥→ · ⌃C · ⌃D |
 | Settings · Quit | ⌘, · ⌘Q |
 
