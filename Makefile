@@ -4,15 +4,38 @@ CORE = Terminal.c vendor/src/*.c ascii.S
 HEADERS = *.h vendor/include/*.h vendor/src/*.h
 APP = .build/JTerm.app
 BIN = $(APP)/Contents/MacOS/JTerm
+CHECK = .build/JTermChecks.app
+CHECK_BIN = $(CHECK)/Contents/MacOS/JTerm
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText
 all: $(BIN)
 
-$(BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.icns
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
-	$(CC) $(FLAGS) -fobjc-arc -Wall $(CORE) *.m $(FRAMEWORKS) -o $@
-	cp Info.plist $(APP)/Contents/
-	cp *.metal JTerm.sdef JTerm.icns vendor/LICENSE $(APP)/Contents/Resources/
-	codesign --force --sign - $(APP)
+.build/publish: Tools/Publish.c
+	mkdir -p .build
+	$(CC) -Wall -O2 $< -o $@
+
+$(BIN): SOURCES = *.m
+$(CHECK_BIN): SOURCES = -DM4TERM_TEST Profiles.m Session.m Renderer.m Tests/AppTests.m
+$(CHECK_BIN): Tests/AppTests.m
+
+# macOS can deny writes into a partial .app. Publish only a complete, signed bundle.
+$(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.icns vendor/LICENSE Makefile .build/publish
+	@set -eu; \
+	tmp=$$(mktemp -d .build/package.XXXXXX); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	dir="$$tmp/bundle/Contents"; \
+	mkdir -p "$$dir/MacOS" "$$dir/Resources"; \
+	$(CC) $(FLAGS) -fobjc-arc -Wall $(CORE) $(SOURCES) $(FRAMEWORKS) -o "$$dir/MacOS/JTerm"; \
+	cp Info.plist "$$dir/"; \
+	plutil -lint -s "$$dir/Info.plist"; \
+	cp *.metal JTerm.sdef JTerm.icns vendor/LICENSE "$$dir/Resources/"; \
+	if [ "$@" = "$(CHECK_BIN)" ]; then \
+	    plutil -replace CFBundleIdentifier -string local.judemurphy.JTermChecks "$$dir/Info.plist"; \
+	    plutil -replace CFBundleName -string JTermChecks "$$dir/Info.plist"; \
+	fi; \
+	codesign --force --sign - "$$tmp/bundle"; \
+	mv "$$tmp/bundle" "$$tmp/JTerm.app"; \
+	codesign --verify --strict "$$tmp/JTerm.app"; \
+	.build/publish "$$tmp/JTerm.app" "$(@:/Contents/MacOS/JTerm=)"
 
 .build/test: Tests.c $(CORE) $(HEADERS)
 	mkdir -p .build
@@ -42,15 +65,7 @@ sanitize:
 	$(CC) -Ivendor/include -Ivendor/src -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(CORE) Tests/Stress.c -o .build/checked
 	.build/checked
 
-CHECK = .build/JTermChecks.app
-$(CHECK)/Contents/MacOS/JTerm: $(BIN) Tests/AppTests.m
-	ditto $(APP) $(CHECK)
-	plutil -replace CFBundleIdentifier -string local.judemurphy.JTermChecks $(CHECK)/Contents/Info.plist
-	plutil -replace CFBundleName -string JTermChecks $(CHECK)/Contents/Info.plist
-	$(CC) $(FLAGS) -DM4TERM_TEST -fobjc-arc -Wall $(CORE) Profiles.m Session.m Renderer.m Tests/AppTests.m $(FRAMEWORKS) -o $@
-	codesign --force --sign - $(CHECK)
-
-check-app: $(CHECK)/Contents/MacOS/JTerm
+check-app: $(CHECK_BIN)
 	$<
 
 .PHONY: all test sanitize bench check-app

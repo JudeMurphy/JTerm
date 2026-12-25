@@ -169,6 +169,7 @@ For a parser-only comparison, use `make bench`. It runs the engine with bulk ASC
 
 | Command | Coverage |
 | --- | --- |
+| `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the previous build on failure |
 | `make test` | ARM64 scanner boundaries, wrapping, colors, UTF-8, alternate screen, history and resizing |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
 | `make check-app` | Temporary AppKit windows, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |

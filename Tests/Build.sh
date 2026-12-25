@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -R Makefile *.c *.h *.m *.metal ascii.S Info.plist JTerm.icns JTerm.sdef vendor Tools Tests "$work/"
+cd "$work"
+
+# Reproduce the denied output path without changing macOS privacy settings.
+cat > check-output <<'SH'
+for arg do
+    case "$arg" in
+        *.app/Contents/MacOS/*) echo "Direct link inside an app: $arg" >&2; exit 1 ;;
+    esac
+done
+exec /usr/bin/clang "$@"
+SH
+
+targets=(all .build/JTermChecks.app/Contents/MacOS/JTerm)
+make -j4 CC='sh check-output' "${targets[@]}" test .build/throughput
+printf '\n// Rebuild test\n' >> Grid.metal
+make -j4 -W Grid.metal CC='sh check-output' "${targets[@]}"
+for app in .build/JTerm{,Checks}.app; do
+    codesign --verify --strict "$app"
+    cmp Grid.metal "$app/Contents/Resources/Grid.metal"
+done
+
+cp -R .build/JTerm.app previous
+printf 'invalid\n' > Info.plist
+if make -W Info.plist all >failure.log 2>&1; then
+    echo "Build accepted a broken Info.plist" >&2
+    exit 1
+fi
+diff -r previous .build/JTerm.app
+test -z "$(find .build -name 'package.*' -type d)"
+echo "Parallel build, bundle replacement and failed rebuild checks passed."
