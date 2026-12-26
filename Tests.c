@@ -36,6 +36,29 @@ static void prefixTest(void) {
     assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
 }
 
+static int countDamage(VTermRect rect, void *user) {
+    ++*(int *)user;
+    return 1;
+}
+
+static void wrappedRun(void) {
+    terminalInit(&t,4,16);
+    FEED("1234567890123456");
+    int damage=0;
+    const VTermScreenCallbacks cb={.damage=countDamage};
+    vterm_screen_set_callbacks(t.screen,&cb,&damage);
+    vterm_screen_set_damage_merge(t.screen,VTERM_DAMAGE_CELL);
+    FEED("abcdefghijklmnop");
+    assert(vterm_state_get_lineinfo(t.state,1)->continuation);
+    for (int i=0;i<16;i++) assert(terminalCell(&t,1,i).chars[0]=='a'+i);
+#ifndef M4TERM_REFERENCE
+    assert(damage==1);
+#endif
+    FEED("xy\xcc\x81\033[2b");
+    assert(terminalCell(&t,2,1).chars[1]==0x301 && terminalCell(&t,2,3).chars[0]=='y');
+    terminalFree(&t);
+}
+
 static int countMove(VTermRect dest, VTermRect src, void *user) {
     ++*(int *)user;
     return 1;
@@ -328,6 +351,7 @@ int main(void) {
     tests();
     prefixTest();
     regionBatch();
+    wrappedRun();
     batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];

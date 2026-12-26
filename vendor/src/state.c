@@ -269,6 +269,14 @@ static void set_lineinfo(VTermState *state, int row, int force, int dwl, int dhl
     state->lineinfo[row] = info;
 }
 
+static void wrapline(VTermState *state)
+{
+  linefeed(state);
+  state->pos.col = 0;
+  state->at_phantom = 0;
+  state->lineinfo[state->pos.row].continuation = 1;
+}
+
 static int on_text(const char bytes[], size_t len, void *user)
 {
   VTermState *state = user;
@@ -292,8 +300,11 @@ static int on_text(const char bytes[], size_t len, void *user)
                              &state->encoding[state->gr_set];
 
 #ifndef M4TERM_REFERENCE
-  if(!(bytes[0] & 0x80) && !state->gsingle_set && !state->mode.insert && !state->at_phantom &&
-      vterm_utf8_ready(encoding)) {
+  if(bytes[0] >= 0x20 && (unsigned char)bytes[0] < 0x7f && !state->gsingle_set &&
+      !state->mode.insert && vterm_utf8_ready(encoding)) {
+    // The next glyph is printable ASCII, so its pending wrap is certain.
+    if(state->at_phantom)
+      wrapline(state);
     int count = vterm_put_ascii(state, bytes, len);
     if(count) {
       state->pos.col += count - 1;
@@ -417,10 +428,7 @@ static int on_text(const char bytes[], size_t len, void *user)
 #endif
 
     if(state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {
-      linefeed(state);
-      state->pos.col = 0;
-      state->at_phantom = 0;
-      state->lineinfo[state->pos.row].continuation = 1;
+      wrapline(state);
     }
 
     if(state->mode.insert) {
