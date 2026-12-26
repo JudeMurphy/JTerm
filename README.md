@@ -4,15 +4,14 @@
 
 ## How it compares
 
-The same 24.5 MiB of plain text, colors and UTF-8, on the same M4 MacBook Air. **Improvement** is how much faster JTerm is than that terminal.
-
-| Terminal | Time (ms) | Speed (MiB/s) | Improvement |
+The same 24.5 MiB of plain text, colors and UTF-8, on the same M4 MacBook Air.
+| Terminal | Time (ms) | Speed (MiB/s) | vs JTerm |
 |---|---:|---:|---:|
 | **JTerm** | **204** | **120** | **Fastest** |
-| Rio | 274 | 89 | 1.3× faster |
-| Ghostty | 278 | 88 | 1.4× faster |
-| kitty | 460 | 53 | 2.3× faster |
-| Apple Terminal | 906 | 27 | 4.4× faster |
+| Rio | 274 | 89 | 1.3× slower |
+| Ghostty | 278 | 88 | 1.4× slower |
+| kitty | 460 | 53 | 2.3× slower |
+| Apple Terminal | 906 | 27 | 4.4× slower |
 
 Finding `src/lib.rs` in 4,096 saved rows of colored output takes **0.1 ms**.
 
