@@ -48,36 +48,47 @@ NSString *cellString(VTermScreenCell cell) {
     int _frame;
 }
 
-- (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error {
-    if (!(self = [super init])) return nil;
-    _layer = layer;
-    _layer.device = MTLCreateSystemDefaultDevice();
-    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    _layer.opaque = YES;
-    _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
-    if (!_layer.device) {
++ (id<MTLRenderPipelineState>)makePipeline:(NSError **)error {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
         if (error) *error = [NSError errorWithDomain:@"JTerm" code:1 userInfo:
             @{NSLocalizedDescriptionKey:@"JTerm requires a Metal-capable graphics device."}];
         return nil;
     }
-    // Shaders and command submission are shared by all tabs.
-    static id<MTLCommandQueue> queue;
-    static id<MTLRenderPipelineState> pipeline;
-    if (!queue) queue = [_layer.device newCommandQueue];
-    _queue = queue;
-    if (pipeline) { _pipeline = pipeline; return self; }
+
     NSURL *url = [NSBundle.mainBundle URLForResource:@"Grid" withExtension:@"metal"];
     NSString *src = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:error];
     if (!src) return nil;
-    id<MTLLibrary> library = [_layer.device newLibraryWithSource:src options:nil error:error];
+    id<MTLLibrary> library = [device newLibraryWithSource:src options:nil error:error];
     if (!library) return nil;
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = [library newFunctionWithName:@"canvas"];
     desc.fragmentFunction = [library newFunctionWithName:@"terminal"];
-    desc.colorAttachments[0].pixelFormat = _layer.pixelFormat;
-    _pipeline = [_layer.device newRenderPipelineStateWithDescriptor:desc error:error];
+    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    return [device newRenderPipelineStateWithDescriptor:desc error:error];
+}
+
++ (id<MTLRenderPipelineState>)preparePipeline:(NSError **)error {
+    // Share one successful compilation. A failed warmup can retry with error reporting.
+    static id<MTLRenderPipelineState> pipeline;
+    @synchronized (Renderer.class) {
+        if (!pipeline) pipeline = [self makePipeline:error];
+        return pipeline;
+    }
+}
+
+- (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error {
+    if (!(self = [super init])) return nil;
+    _pipeline = [Renderer preparePipeline:error];
     if (!_pipeline) return nil;
-    pipeline = _pipeline;
+    static id<MTLCommandQueue> queue;
+    if (!queue) queue = [_pipeline.device newCommandQueue];
+    _queue = queue;
+    _layer = layer;
+    _layer.device = _pipeline.device;
+    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _layer.opaque = YES;
+    _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
     return self;
 }
 

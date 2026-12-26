@@ -21,6 +21,14 @@ static bool search_candidate(const void *row, size_t len, uint8_t a, uint8_t b, 
 - (uint32_t)glyph:(VTermScreenCell)cell;
 @end
 
+static void checkPreparedPipeline(Renderer *renderer) {
+    id pipeline = [renderer valueForKey:@"pipeline"];
+    assert(pipeline && [Renderer respondsToSelector:@selector(preparePipeline:)]);
+    dispatch_apply(2, DISPATCH_APPLY_AUTO, ^(size_t index) {
+        assert([Renderer preparePipeline:NULL] == pipeline);
+    });
+}
+
 static void checkGlyphs(Renderer *renderer) {
     VTermScreenCell cell = {.chars={0x754c}, .width=2};
     unsigned wide = [renderer glyph:cell];
@@ -281,6 +289,7 @@ static void runChecks(App *app) {
     NSWindow *parent = NSApp.orderedWindows.firstObject;
     TerminalView *view = (TerminalView *)parent.contentView;
     assert(view.session);
+    checkPreparedPipeline([view valueForKey:@"renderer"]);
     checkGlyphs([view valueForKey:@"renderer"]);
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     assert(([parent.title isEqual:[NSString stringWithFormat:@"JTerm v%@",version]]));

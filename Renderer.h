@@ -2,9 +2,12 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import "Terminal.h"
 
+@protocol MTLRenderPipelineState;
+
 NSString *cellString(VTermScreenCell cell);
 
 @interface Renderer : NSObject
++ (id<MTLRenderPipelineState>)preparePipeline:(NSError **)error;
 @property(copy) NSString *fontName;
 @property(readonly) NSSize cellSize;
 - (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error;
