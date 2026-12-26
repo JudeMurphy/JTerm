@@ -30,8 +30,10 @@ struct Client {
 }
 impl Client {
     fn open(args: &[&str]) -> Self {
-        let mut child = binary()
-            .args(args)
+        Self::start(binary().args(args))
+    }
+    fn start(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -505,7 +507,8 @@ fn a_named_library_must_be_absolute_and_never_falls_back() {
 #[test]
 #[ignore = "requires the installed JCore library"]
 fn jcore_reads_between_jobs() {
-    let mut c = Client::open(&[]);
+    // Only this integration test needs the installed library to be discoverable.
+    let mut c = Client::start(binary().env("HOME", env::var_os("HOME").unwrap()));
     assert_eq!(c.ready["jcore"], true);
     c.send(json!({"op":"run","id":1,"argv":["/usr/bin/true"]}));
     c.send(json!({"op":"read","id":2,"reads":[["head","-n","1","Cargo.toml"],["index","files","src","main.rs"]],"after":[1]}));
