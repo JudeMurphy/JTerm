@@ -94,7 +94,7 @@
             if (n < 0 && errno == EAGAIN) {
                 // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
                 if (used && used%1024 == 0) {
-                    if (++retries > 16) {
+                    if (++retries > 48) {
                         // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one.
                         struct kevent event;
                         struct timespec limit = {.tv_nsec=100000};
