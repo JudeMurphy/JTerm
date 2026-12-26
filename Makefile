@@ -30,7 +30,8 @@ jobs: .build/jterm-jobs
 	cargo build $(JOBS_FLAGS) --release --bin jterm-jobs --target aarch64-apple-darwin --target x86_64-apple-darwin
 	lipo -create .build/jobs/aarch64-apple-darwin/release/jterm-jobs .build/jobs/x86_64-apple-darwin/release/jterm-jobs -output $@
 	codesign --force --sign - --timestamp=none $@
-	lipo $@ -verify_arch arm64 x86_64
+	lipo $@ -verify_arch arm64
+	lipo $@ -verify_arch x86_64
 	codesign --verify --strict --all-architectures $@
 
 test-jobs: jobs
@@ -43,7 +44,8 @@ test-jobs: jobs
 .build/jterm-exec: .build/jterm-exec-aarch64 .build/jterm-exec-x86_64
 	lipo -create $^ -output $@
 	codesign --force --sign - --timestamp=none $@
-	lipo $@ -verify_arch arm64 x86_64
+	lipo $@ -verify_arch arm64
+	lipo $@ -verify_arch x86_64
 	codesign --verify --strict --all-architectures $@
 
 # Keep the signing choice local and rebuild both bundles when it changes.
@@ -78,7 +80,8 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	fi; \
 	codesign --force --sign "$$identity" "$$tmp/bundle"; \
 	mv "$$tmp/bundle" "$$tmp/JTerm.app"; \
-	lipo "$$tmp/JTerm.app/Contents/MacOS/JTerm" -verify_arch arm64 x86_64; \
+	lipo "$$tmp/JTerm.app/Contents/MacOS/JTerm" -verify_arch arm64; \
+	lipo "$$tmp/JTerm.app/Contents/MacOS/JTerm" -verify_arch x86_64; \
 	codesign --verify --strict --all-architectures "$$tmp/JTerm.app"; \
 	.build/publish "$$tmp/JTerm.app" "$(@:/Contents/MacOS/JTerm=)"
 
