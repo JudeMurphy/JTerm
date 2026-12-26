@@ -17,6 +17,8 @@ fn binary() -> Command {
     );
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
+        // No library below this home, whatever is installed on the Mac.
+        .env("HOME", env!("CARGO_MANIFEST_DIR"))
         .env("LC_ALL", "C");
     cmd
 }
