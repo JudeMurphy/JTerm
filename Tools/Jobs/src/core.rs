@@ -7,9 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(target_os = "macos")]
-mod preflight;
-
 type Open = unsafe extern "C" fn() -> *mut c_void;
 type Read = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type Free = unsafe extern "C" fn(*mut c_char);
@@ -151,8 +148,8 @@ impl Core {
             let fd = CString::new(format!("/dev/fd/{}", file.as_raw_fd()))?;
             // SAFETY: the descriptor stays open through dlopen. Preflight
             // checks the platform and dependencies without calling initializers.
-            if !preflight::compatible(&file) || !unsafe { dlopen_preflight(fd.as_ptr()) } {
-                return Err(io::Error::other("expected a native JCore ABI v1 library"));
+            if !unsafe { dlopen_preflight(fd.as_ptr()) } {
+                return Err(io::Error::other("expected a loadable native JCore library"));
             }
             (file, fd, libc::RTLD_FIRST)
         };
@@ -281,16 +278,26 @@ mod tests {
         "#,
         )
         .unwrap();
-        assert!(
-            Command::new("/usr/bin/cc")
-                .args(["-dynamiclib", "-arch", "x86_64", "-arch", "arm64"])
-                .arg(src)
-                .arg("-o")
-                .arg(&file)
-                .status()
-                .unwrap()
-                .success()
-        );
+        // A loadable library with one missing v1 operation must also fall back.
+        let build = |args: &[&str]| {
+            assert!(
+                Command::new("/usr/bin/cc")
+                    .arg("-dynamiclib")
+                    .args(args)
+                    .arg(&src)
+                    .arg("-o")
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        build(&["-Djcore_close_v1=wrong_version"]);
+        assert!(Core::installed(&home, uid).is_none());
+        let error = Core::discover(Some(&file)).err().unwrap();
+        assert!(error.to_string().contains("jcore_close_v1"));
+        fs::remove_file(&file).unwrap();
+        build(&["-arch", "x86_64", "-arch", "arm64"]);
         let mut core = Core::installed(&home, uid).unwrap();
         assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
         drop(core);
