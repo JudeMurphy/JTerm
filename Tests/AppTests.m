@@ -17,6 +17,29 @@ static bool search_candidate(const void *row, size_t len, uint8_t a, uint8_t b, 
     return search_row(row,len,a | (b<<8),required,NULL,0);
 }
 
+@interface Renderer (Testing)
+- (uint32_t)glyph:(VTermScreenCell)cell;
+@end
+
+static void checkGlyphs(Renderer *renderer) {
+    VTermScreenCell cell = {.chars={0x754c}, .width=2};
+    unsigned wide = [renderer glyph:cell];
+    assert(wide && wide==[renderer glyph:cell]);
+    cell.width=1;
+    assert([renderer glyph:cell]!=wide);
+    cell.width=2;
+    cell.attrs.bold=1;
+    assert([renderer glyph:cell]!=wide);
+    cell.attrs.bold=0;
+    cell.chars[1]=0x301;
+    assert([renderer glyph:cell]!=wide);
+    cell.chars[1]=0;
+    cell.chars[0]+=256;
+    assert([renderer glyph:cell]!=wide);
+    cell.chars[0]-=256;
+    assert([renderer glyph:cell]==wide);
+}
+
 static void checkUnicodeFilter(void) {
     NSMutableString *ascii = [NSMutableString stringWithString:@"ffi ss fl"];
     NSMutableCharacterSet *exact = [NSMutableCharacterSet new];
@@ -258,6 +281,7 @@ static void runChecks(App *app) {
     NSWindow *parent = NSApp.orderedWindows.firstObject;
     TerminalView *view = (TerminalView *)parent.contentView;
     assert(view.session);
+    checkGlyphs([view valueForKey:@"renderer"]);
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     assert(([parent.title isEqual:[NSString stringWithFormat:@"JTerm v%@",version]]));
     assert([parent.subtitle isEqual:@"~"]);

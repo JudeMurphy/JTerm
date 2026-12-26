@@ -25,6 +25,17 @@ static void sameScreen(Terminal *a, Terminal *b) {
     }
 }
 
+static void prefixTest(void) {
+    extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
+    size_t offsets[1025];
+    // Same label, different suffix. A changed reset must end the batch even
+    // when its length is unchanged. Count the label but not SGR toward width.
+    const char data[] = "\033[32m界\033[0m a\r\n\033[32m界\033[0m bb\r\n\033[32m界\033[1m c\r\n";
+    assert(scan_rows(data,sizeof data-1,7,2,&offsets)==2);
+    assert(scan_rows(data,sizeof data-1,6,2,&offsets)==1);
+    assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
+}
+
 static void batchTests(void) {
     static Terminal original;
     terminalInit(&t,7,80);
@@ -210,6 +221,7 @@ int main(void) {
     compactHistory();
     scrollReuse();
     tests();
+    prefixTest();
     batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];

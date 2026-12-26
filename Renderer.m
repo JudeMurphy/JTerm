@@ -13,6 +13,10 @@ typedef struct {
     uint32_t chars[VTERM_MAX_CHARS_PER_CELL];
     int font, width;
 } GlyphKey;
+typedef struct {
+    uint32_t ch, slot;
+    int font, width;
+} SingleGlyph;
 
 NSString *cellString(VTermScreenCell cell) {
     if (!cell.chars[0]) return @" ";
@@ -37,6 +41,7 @@ NSString *cellString(VTermScreenCell cell) {
     NSFont *_fonts[4];
     int _width, _height, _next, _across, _capacity;
     uint32_t _ascii[4][128];
+    SingleGlyph _recent[256];
     CGContextRef _bitmap;
     id<MTLBuffer> _grids[3];
     id<MTLCommandBuffer> _frames[3];
@@ -78,6 +83,7 @@ NSString *cellString(VTermScreenCell cell) {
 
 - (void)resetAtlasForCells:(int)count {
     memset(_ascii, 0, sizeof _ascii);
+    memset(_recent, 0, sizeof _recent);
     _glyphs = [NSMutableDictionary dictionary];
     _next = 1;
     int side = MAX(1024, _height * 24);
@@ -115,11 +121,23 @@ NSString *cellString(VTermScreenCell cell) {
     if (_bitmap) CGContextRelease(_bitmap);
 }
 
+// Avoid allocating a dictionary key for each occurrence of a single scalar.
+// Combining sequences and collisions still use the full glyph key.
 - (uint32_t)glyph:(VTermScreenCell)cell {
+    unsigned ch = cell.chars[0];
+    int font = cell.attrs.bold + 2 * cell.attrs.italic;
+    if (cell.chars[1] || ch < 128) return [self atlasSlot:cell];
+    SingleGlyph *hit = &_recent[ch % 256];
+    if (hit->ch == ch && hit->font == font && hit->width == cell.width) return hit->slot;
+    unsigned slot = [self atlasSlot:cell];
+    *hit = (SingleGlyph){ch, slot, font, cell.width};
+    return slot;
+}
+
+- (uint32_t)atlasSlot:(VTermScreenCell)cell {
     int font = cell.attrs.bold + 2 * cell.attrs.italic;
     unsigned ch = cell.chars[0];
     BOOL ascii = ch < 128 && !cell.chars[1] && cell.width == 1;
-    if (ascii && _ascii[font][ch]) return _ascii[font][ch];
     NSData *key = nil;
     if (!ascii) {
         GlyphKey k = {.font=font, .width=cell.width};
@@ -193,7 +211,10 @@ retry:
                 else { c->paper = t->cursor; c->ink = t->background; }
             }
             if (!src.attrs.conceal && src.chars[0] && src.chars[0] != ' ' && src.chars[0] != UINT32_MAX) {
-                unsigned slot = [self glyph:src];
+                unsigned slot = 0;
+                if (src.chars[0] < 128 && !src.chars[1] && src.width == 1)
+                    slot = _ascii[src.attrs.bold + 2 * src.attrs.italic][src.chars[0]];
+                if (!slot) slot = [self glyph:src];
                 if (!slot) {
                     [self resetAtlasForCells:t->rows*t->cols];
                     if (!_atlas) return;

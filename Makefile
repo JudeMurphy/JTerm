@@ -1,5 +1,6 @@
 CC = /usr/bin/clang
 export MACOSX_DEPLOYMENT_TARGET = 11.0
+# Some lipo versions accept only one architecture per verification.
 ARCHS = -arch arm64 -arch x86_64
 FLAGS = $(ARCHS) -O3 -flto -Wl,-dead_strip -fstack-protector-strong -I. -Ivendor/include -Ivendor/src
 RUSTFLAGS = --edition 2024 -O -C panic=abort -C lto=fat -C codegen-units=1
