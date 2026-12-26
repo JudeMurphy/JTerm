@@ -532,3 +532,195 @@ fn jcore_reads_between_jobs() {
     }
     c.finish();
 }
+
+fn together(args: &[&str]) -> (Option<i32>, String) {
+    let out = binary().args(args).output().unwrap();
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// Headings without the seconds, and every other line as it is.
+fn lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(
+            |l| match (l.starts_with("== "), l.find(", "), l.find(" s: ")) {
+                (true, Some(a), Some(b)) => format!("{}:{}", &l[..a], &l[b + 3..]),
+                _ => l.to_owned(),
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn run_prints_in_order_and_keeps_every_exit_code() {
+    // The first job ends only after the second one, which writes the file it waits for.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("go");
+    let file = file.to_str().unwrap();
+    let wait =
+        format!("until [ -e {file} ]; do /bin/sleep 0.01; done; echo late; echo err >&2; exit 3");
+    let go = format!("echo early; : > {file}");
+    let args = [
+        "run",
+        "--jobs",
+        "4",
+        "/bin/sh",
+        "-c",
+        &wait,
+        ":::",
+        "sh",
+        "-c",
+        &go,
+        ":::",
+        "no-such-tool",
+        ":::",
+        "sh",
+        "-c",
+        "kill -9 $$",
+    ];
+    let (code, text) = together(&args);
+    assert_eq!(code, Some(3));
+    let rows = lines(&text);
+    assert!(rows[0].starts_with("== 1/4 exit 3: /bin/sh -c until"));
+    assert_eq!(rows[1..3], ["late", "err"]);
+    assert!(rows[3].starts_with("== 2/4 exit 0: sh -c echo early"));
+    assert_eq!(rows[4], "early");
+    assert_eq!(rows[5], "== 3/4 not started: no-such-tool");
+    assert!(rows[6].starts_with("no-such-tool: "));
+    assert_eq!(rows[7], "== 4/4 signal 9: sh -c kill -9 $$");
+    assert!(
+        rows[8].ends_with("FAILED 1 (exit 3), 3 (not started), 4 (signal 9)"),
+        "{text}"
+    );
+    assert_eq!(
+        together(&["run", "no-such-tool", ":::", "true"]).0,
+        Some(127)
+    );
+}
+
+#[test]
+fn sh_runs_shell_lines_and_reads_no_input() {
+    let (code, text) = together(&[
+        "sh",
+        "printf 'a\\nb\\n' | wc -l | tr -d ' '",
+        "cat; echo $((6*7))",
+    ]);
+    assert_eq!(code, Some(0));
+    let rows = lines(&text);
+    assert_eq!((rows[1].as_str(), rows[3].as_str()), ("2", "42"));
+    assert!(rows[4].contains("all ok"));
+}
+
+#[test]
+fn run_cuts_long_output_and_saves_all_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = binary()
+        .env("TMPDIR", dir.path())
+        .args([
+            "run",
+            "--limit",
+            "2000",
+            "/usr/bin/seq",
+            "1",
+            "50000",
+            ":::",
+            "echo",
+            "short",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.len() < 1500, "{}", text.len());
+    let rows: Vec<_> = text.lines().collect();
+    assert_eq!(rows[1..4], ["1", "2", "3"]);
+    let i = rows.iter().position(|r| r.starts_with("[... ")).unwrap();
+    let path = rows[i]
+        .split("all in ")
+        .nth(1)
+        .unwrap()
+        .strip_suffix(" ...]")
+        .unwrap();
+    let all = fs::read(path).unwrap();
+    assert_eq!(
+        all,
+        (1..=50000)
+            .map(|n| format!("{n}\n"))
+            .collect::<String>()
+            .into_bytes()
+    );
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let shown: usize = rows[1..]
+        .iter()
+        .take_while(|r| !r.starts_with("== "))
+        .filter(|r| !r.starts_with("["))
+        .map(|r| r.len() + 1)
+        .sum();
+    assert_eq!(
+        rows[i].split(' ').nth(1).unwrap().parse::<usize>().unwrap() + shown,
+        all.len()
+    );
+    assert_eq!(rows[rows.len() - 4], "50000");
+    // Without a limit nothing is cut and nothing is saved.
+    assert!(
+        together(&["run", "--limit", "0", "/usr/bin/seq", "1", "50000"])
+            .1
+            .contains("\n25000\n")
+    );
+}
+
+#[test]
+fn run_uses_the_given_width() {
+    // Each job fails if the other one is running at the same time.
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("lock");
+    let line = format!("mkdir {0} && /bin/sleep 0.05 && rmdir {0}", lock.display());
+    assert_eq!(
+        together(&["sh", "--jobs", "1", &line, &line, &line]).0,
+        Some(0)
+    );
+}
+
+#[test]
+fn run_stops_its_jobs_when_it_is_stopped() {
+    let mut child = binary()
+        .args([
+            "sh",
+            "--jobs",
+            "2",
+            "echo $$",
+            "echo $$; exec /bin/sleep 60",
+        ])
+        .env("TMPDIR", "/tmp")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    // SAFETY: Our own live, unreaped child.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    // The end of the pipe and the exit prove that nothing waited for the long job.
+    assert_eq!(child.wait().unwrap().code(), Some(2));
+}
+
+#[test]
+fn run_refuses_what_it_does_not_know() {
+    for args in [
+        &["run"][..],
+        &["run", "true", ":::"],
+        &["run", "--job", "2", "true"],
+        &["sh", "--jobs", "0", "true"],
+    ] {
+        let out = binary().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("usage:"));
+    }
+}

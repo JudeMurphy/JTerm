@@ -11,7 +11,8 @@ description: Use JTerm on macOS for requested visible terminal sessions, tab ins
 | --- | --- |
 | Capture stdout, stderr and exit status | Launch the executable directly in the agent runner. Use JBash or the specified interpreter for shell syntax. |
 | A noninteractive integration requires a JTerm entry point | Use `jterm-exec` with the runner's pipes. |
-| Track several background tasks, cancel or limit output | Start one approved `jterm-jobs` per project and permission boundary. |
+| Run several independent commands | `jterm-jobs run CMD ... ::: CMD ...`, or `jterm-jobs sh 'LINE' 'LINE'` for pipes and `&&`. |
+| Follow live output, cancel jobs or make one wait for another | Start one approved `jterm-jobs` JSON session per project and permission boundary. |
 | Show a build, revisit terminal output or inspect a requested tab | Use the trusted JTerm app. |
 | Inspect source or a saved log | Use project search or approved JUtils MCP tools directly. Choose `jutils_understand` for one symbol or an array of related names under one root. Use `jutils_read` for excerpts or mixed reads. Scrollback may be incomplete. |
 
@@ -36,6 +37,15 @@ For repeated reads when the integration requires JTerm, pass the absolute path t
 ```
 
 Match the reply by `id`, keep stderr separate, close stdin and wait when finished. For the equivalent `jutils_read` MCP call, pass only the `reads` field. JUtils MCP cannot launch jobs.
+
+## Run several commands in one call
+
+```sh
+jterm-jobs run git status --short ::: npm run lint ::: wc -l src/app.ts
+jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
+```
+
+Use this instead of `a & b & wait`, which returns 0 when a job fails, and instead of a `for` loop over independent slow commands. Results come back in the given order with an exit status each. The last line says `all ok` or names the failed jobs, and the call returns the first failure. Long output is cut in the middle, and the reply names a private file with all of it. Read that file instead of running the job again. Each command needs the same approval as when run alone. Keep heavy tests and builds on their prescribed runner.
 
 ## Track background jobs
 

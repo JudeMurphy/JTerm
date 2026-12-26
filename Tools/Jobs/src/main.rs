@@ -1,6 +1,7 @@
-//! Explicit JSONL runner for approved argv. No terminal, shell expansion or shared daemon.
+//! Several commands at once: plain text with `run` and `sh`, or a JSONL session on stdin.
 mod core;
 mod queue;
+mod run;
 use crate::{
     core::Core,
     queue::{Event, Queue},
@@ -82,9 +83,15 @@ struct Job {
 }
 
 impl Job {
-    fn launch(config: &Config, queue: &Queue, id: u32, argv: &[String]) -> io::Result<Self> {
+    fn launch(
+        root: Option<&Path>,
+        merged: bool,
+        queue: &Queue,
+        id: u32,
+        argv: &[String],
+    ) -> io::Result<Self> {
         let mut logs = [None, None];
-        if let Some(root) = &config.logs {
+        if let Some(root) = root {
             for (stream, log) in STREAMS.iter().zip(&mut logs) {
                 *log = Some(
                     File::options()
@@ -96,20 +103,30 @@ impl Job {
             }
         }
         let start = Instant::now();
-        let mut child = Command::new(&argv[0])
+        let mut command = Command::new(&argv[0]);
+        command
             .args(&argv[1..])
             .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stdin(Stdio::null());
+        let mut shared = None;
+        if merged {
+            // One pipe keeps stdout and stderr in the order they were written.
+            let (reader, writer) = io::pipe()?;
+            command.stdout(writer.try_clone()?).stderr(writer);
+            shared = Some(OwnedFd::from(reader));
+        } else {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
+        let mut child = command.spawn()?;
+        // The command still holds write ends, which would hide the end of the output.
+        drop(command);
         let pipes = [
-            OwnedFd::from(child.stdout.take().unwrap()),
-            OwnedFd::from(child.stderr.take().unwrap()),
+            shared.or_else(|| child.stdout.take().map(OwnedFd::from)),
+            child.stderr.take().map(OwnedFd::from),
         ];
         let job = Self {
             child,
-            pipes: pipes.map(|p| Some(File::from(p))),
+            pipes: pipes.map(|p| p.map(File::from)),
             logs,
             bytes: [0; 2],
             start,
@@ -117,7 +134,9 @@ impl Job {
             reaped: false,
         };
         for (i, pipe) in job.pipes.iter().enumerate() {
-            queue.watch(pipe.as_ref().unwrap().as_raw_fd(), id, i)?;
+            if let Some(pipe) = pipe {
+                queue.watch(pipe.as_raw_fd(), id, i)?;
+            }
         }
         Ok(job)
     }
@@ -206,9 +225,12 @@ fn emit(value: Value) -> io::Result<()> {
 
 fn write_frame(buf: &mut Vec<u8>) -> io::Result<()> {
     buf.push(b'\n');
+    write_all(buf)
+}
+
+fn write_all(mut pending: &[u8]) -> io::Result<()> {
     // Write one frame directly. write_all retries EINTR unconditionally,
     // blocking shutdown if the event pipe is full and its reader is stuck.
-    let mut pending = &buf[..];
     while !pending.is_empty() {
         if queue::stopping() {
             return Err(io::Error::other("interrupted"));
@@ -234,6 +256,10 @@ fn reject(id: Option<u32>, error: impl ToString) -> io::Result<()> {
     emit(json!({"event":"error","id":id,"error":error.to_string()}))
 }
 
+fn usage() -> String {
+    format!("{USAGE}\n{}", run::USAGE)
+}
+
 struct Config {
     capacity: usize,
     logs: Option<PathBuf>,
@@ -244,12 +270,12 @@ struct Config {
 impl Config {
     fn parse() -> io::Result<Self> {
         let mut cli = env::args_os().skip(1);
-        let bad = || io::Error::other(USAGE);
+        let bad = || io::Error::other(usage());
         let (mut jobs, mut logs, mut preview, mut lib) = (None, None, None, None);
         while let Some(key) = cli.next() {
             let key = key.into_string().map_err(|_| bad())?;
             if key == "--help" || key == "-h" {
-                println!("{USAGE}");
+                println!("{}", usage());
                 std::process::exit(0)
             }
             let value = cli
@@ -430,7 +456,13 @@ impl Runner {
                             Err(e) => self.stop(id, e)?,
                         }
                     }
-                    Work::Run(argv) => match Job::launch(&self.config, &self.queue, id, &argv) {
+                    Work::Run(argv) => match Job::launch(
+                        self.config.logs.as_deref(),
+                        false,
+                        &self.queue,
+                        id,
+                        &argv,
+                    ) {
                         Ok(job) => {
                             self.running.insert(id, job);
                             emit(json!({"event":"started","id":id}))?;
@@ -540,7 +572,7 @@ impl Runner {
 fn serve() -> io::Result<()> {
     Runner {
         config: Config::parse()?,
-        queue: Queue::new()?,
+        queue: Queue::new(true)?,
         waiting: VecDeque::new(),
         running: HashMap::new(),
         outcomes: HashMap::new(),
@@ -549,8 +581,17 @@ fn serve() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    match serve() {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut args = env::args_os().skip(1);
+    let result = match args.next().as_deref().and_then(|a| a.to_str()) {
+        Some(mode @ ("run" | "sh")) => args
+            .map(|a| a.into_string())
+            .collect::<Result<_, _>>()
+            .map_err(|_| io::Error::other("arguments must be UTF-8"))
+            .and_then(|words| run::main(mode == "sh", words)),
+        _ => serve().map(|()| 0),
+    };
+    match result {
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("jterm-jobs: {e}");
             ExitCode::from(2)
