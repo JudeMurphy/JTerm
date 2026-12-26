@@ -356,7 +356,18 @@ static void repeatWithoutWidth(void) {
     alarm(0);
 }
 
+// Half of one column is still one column. At zero the cursor went to column -1.
+static void doubleWidthInOneColumn(void) {
+    terminalInit(&t, 2, 1);
+    FEED("\33#6\33[D\33H\33[9C");
+    VTermPos at;
+    vterm_state_get_cursorpos(t.state, &at);
+    assert(at.row >= 0 && at.row < 2 && at.col == 0);
+    terminalFree(&t);
+}
+
 int main(void) {
+    doubleWidthInOneColumn();
     repeatWithoutWidth();
     emptyHistory();
     shrinkBelowRegion();
