@@ -315,14 +315,34 @@ fn literal_candidate(line: &[u8], masks: &[u64; 128], goal: u64, required: u64) 
     false
 }
 
+// Retain a validated prefix for adjacent lines with the same styling or
+// Unicode label. The borrow lasts for one scan_rows call only.
+#[derive(Default)]
+struct Prefix<'a> {
+    bytes: &'a [u8],
+    styles: usize,
+}
+
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
-fn simple_line(bytes: &[u8], cols: usize) -> Option<usize> {
+fn simple_line<'a>(bytes: &'a [u8], cols: usize, prefix: &mut Prefix<'a>) -> Option<usize> {
     let mut style_bytes = 0;
     let (mut text, mut styled) = (false, false);
     let mut i = 0;
+    if !prefix.bytes.is_empty() && bytes.starts_with(prefix.bytes) {
+        i = prefix.bytes.len();
+        style_bytes = prefix.styles;
+        text = true;
+    }
     while i < bytes.len() {
         match bytes[i] {
             32..=126 => {
+                // Reuse only complete scalars and SGR with a default pen.
+                if text && !styled {
+                    *prefix = Prefix {
+                        bytes: &bytes[..i],
+                        styles: style_bytes,
+                    };
+                }
                 text = true;
                 i += ascii(&bytes[i..]);
             }
@@ -394,9 +414,10 @@ pub unsafe extern "C" fn scan_rows(
     // Allow bounded style overhead, but never exceed the u16 saved-row length.
     // UTF-8 display width cannot exceed the non-SGR byte count.
     let bound = (cols + 1025).min(u16::MAX as usize + 2);
+    let mut prefix = Prefix::default();
     for end in &mut offsets[1..] {
         let rest = &bytes[at..];
-        let Some(n) = simple_line(&rest[..rest.len().min(bound)], cols) else {
+        let Some(n) = simple_line(&rest[..rest.len().min(bound)], cols, &mut prefix) else {
             break;
         };
         at += n;
