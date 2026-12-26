@@ -40,6 +40,8 @@ JTerm answers fastest here and waits with the least memory. Ghostty is faster wi
 
 A terminal counts as faster only with a 5% better median and at least 22 of 31 rounds won. Everything closer is a tie. The other output rows are 512 KiB each. Every terminal kept its own default window size. Launch times include a new home folder each time, and iTerm2 first asked to be moved to Applications. Memory is the footprint macOS reports for one tab. Apple Terminal is missing because it could not be tested on its own. [All rows and p95 values](Benchmarks/terminals-2026-12-26.csv)
 
+The table shows the version before the current one. The current one kept 373 MiB right after the same 44 MiB of output, in 31 rounds between 365 and 373. It ran alone in one window on the same busy Mac, so this number is not comparable with the other terminals in the table.
+
 ## Why use JTerm
 
 - **Two views of one shell.** ⌘D follows a build below while you read the errors above.
