@@ -19,7 +19,7 @@ Keep the caller's sandbox and approvals. A launcher or terminal window cannot au
 
 ## Launch a program without a window
 
-Use the selected trusted launcher. The [JTerm build](https://github.com/JudeMurphy/JTerm#run-an-agent-without-a-terminal) creates `.build/jterm-exec` separately from the app. Pass an absolute executable path and separate arguments. For example, this searches the JTerm checkout with stdout captured by the runner.
+Use the selected trusted launcher. The [JTerm build](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#run-an-agent-without-a-terminal) creates `.build/jterm-exec` separately from the app. Pass an absolute executable path and separate arguments. For example, this searches the JTerm checkout with stdout captured by the runner.
 
 ```sh
 .build/jterm-exec /usr/bin/grep -nF literal_pattern Engine.rs
@@ -39,7 +39,7 @@ Match the reply by `id`, keep stderr separate, close stdin and wait when finishe
 
 ## Track background jobs
 
-Use [jterm-jobs](https://github.com/JudeMurphy/JTerm#background-jobs) when the host can drain stdout and stderr while sending requests. Build with `make jobs`. Run `.build/jterm-jobs --jobs 4` in the approved project. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Flush one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
+Use [jterm-jobs](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#background-jobs) when the host can drain stdout and stderr while sending requests. Build with `make jobs`. Run `.build/jterm-jobs --jobs 4` in the approved project. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Flush one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
 
 ```jsonl
 {"op":"run","id":1,"argv":["/usr/bin/head","-n","2","Engine.rs"]}

@@ -52,4 +52,4 @@ JTERM_JOBS="$PWD/.build/jterm-jobs" cargo test --locked --manifest-path Tools/Jo
   --target-dir .build/jobs --test session -- --include-ignored
 ```
 
-See the [workload, results and reproduction commands](../../README.md#background-job-throughput).
+See the [workload, results and reproduction commands](../../docs/guide.md#background-job-throughput).

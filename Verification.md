@@ -325,7 +325,7 @@ The CPU column subtracts the terminal process’s cumulative CPU time before the
 
 ### Reproduce the paired run
 
-For the older comparison, start from `6b56521` to use the original single-read driver. Install both Rust targets as described in the [README](README.md#build-and-run).
+For the older comparison, start from `6b56521` to use the original single-read driver. Install both Rust targets as described in the [README](docs/guide.md#build-and-run).
 
 ```sh
 make -j4 all .build/parser .build/scrollback .build/throughput .build/compare
@@ -459,7 +459,7 @@ The optimization passed cell-by-cell comparisons against ordinary parsing across
 
 These measurements predate the output optimization. The other terminal apps were not rerun during the paired JTerm test.
 
-The [README](README.md#performance) reports medians across sessions. The [archived session totals](Benchmarks/earlier-terminals.csv) were recalculated from the original local CSVs. The newer attempt to start kitty and Ghostty stopped at macOS launch confirmation before either produced data. The first column of timings includes the original Apple Terminal and JTerm runs. Rio, kitty and Ghostty each ran once, then the four third-party apps ran three more times in varying order. Apple Terminal’s one session serves as a reference. Every result used a fresh 104 × 29 grid on the same M4 Mac.
+The [guide](docs/guide.md#performance) reports medians across sessions. The [archived session totals](Benchmarks/earlier-terminals.csv) were recalculated from the original local CSVs. The newer attempt to start kitty and Ghostty stopped at macOS launch confirmation before either produced data. The first column of timings includes the original Apple Terminal and JTerm runs. Rio, kitty and Ghostty each ran once, then the four third-party apps ran three more times in varying order. Apple Terminal’s one session serves as a reference. Every result used a fresh 104 × 29 grid on the same M4 Mac.
 
 ### All session totals in milliseconds
 
@@ -576,7 +576,7 @@ The full-process count varied slightly across ad hoc runs. An earlier scan repor
 
 With signing fixed, closing the old Find dialog under accessibility observation still left eight allocations totaling 288 bytes with stack logging enabled. The stacks led to AppKit removing accessibility observers. Find now reuses an inline search field. The installed app passed the benchmark, Find and Clear Scrollback scans with stack logging both on and off, with accessibility observation active during the UI checks. The retest used a 101 × 28 window and 28 MiB of traffic including warm-ups.
 
-Run `bash Tests/Leaks.sh` after [configuring signing](README.md#build-and-run). It checks the engine at exit, compares the test process against its warm baseline and scans the whole live process. No allocations are excluded. These snapshots cover the tested workflows and cannot guarantee leak freedom for every session.
+Run `bash Tests/Leaks.sh` after [configuring signing](docs/guide.md#build-and-run). It checks the engine at exit, compares the test process against its warm baseline and scans the whole live process. No allocations are excluded. These snapshots cover the tested workflows and cannot guarantee leak freedom for every session.
 
 ## Compatibility limits
 
