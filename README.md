@@ -5,6 +5,7 @@
 ## How it compares
 
 The same 24.5 MiB of plain text, colors and UTF-8, on the same M4 MacBook Air.
+
 | Terminal | Time (ms) | Speed (MiB/s) | vs JTerm |
 |---|---:|---:|---:|
 | **JTerm** | **204** | **120** | **Fastest** |
