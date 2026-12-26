@@ -166,6 +166,21 @@ static void checkSearchMask(void) {
     }
 }
 
+@implementation TerminalView (LifetimeTests)
++ (void)checkCloseWithPendingSubtitle {
+    Terminal t = {0};
+    __weak TerminalView *released;
+    @autoreleasepool {
+        TerminalView *view = [[TerminalView alloc] initWithFrame:NSZeroRect];
+        view->_t = &t;
+        released = view;
+        [view sessionUpdated];
+        assert(view->_directoryUpdatePending);
+    }
+    assert(!released);
+}
+@end
+
 static void checkCompactText(void) {
     Terminal t;
     terminalInit(&t,2,40);
@@ -233,6 +248,7 @@ static void checkSnap(TerminalView *view, NSUInteger column) {
 }
 
 static void runChecks(App *app) {
+    [TerminalView checkCloseWithPendingSubtitle];
     [Prefs setBool:NO forKey:@"Restore"];
     [Prefs setBool:NO forKey:@"SaveText"];
     // Drive the normal launch callback once. AppKit may deliver it asynchronously.

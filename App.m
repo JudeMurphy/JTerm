@@ -524,10 +524,13 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     if (!_mirror && !_directoryUpdatePending) {
         // Coalesce output bursts so we don't query the shell for every PTY read.
         _directoryUpdatePending = YES;
+        __weak TerminalView *weakView = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            self->_directoryUpdatePending = NO;
-            NSString *path = self.session.directory.stringByAbbreviatingWithTildeInPath;
-            if (![self.window.subtitle isEqual:path]) self.window.subtitle = path;
+            TerminalView *view = weakView;
+            if (!view) return;
+            view->_directoryUpdatePending = NO;
+            NSString *path = view.session.directory.stringByAbbreviatingWithTildeInPath;
+            if (![view.window.subtitle isEqual:path]) view.window.subtitle = path;
         });
     }
     [self syncHistory];
