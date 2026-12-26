@@ -1273,6 +1273,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     break;
 
   case 0x62: { // REP - ECMA-48 8.3.103
+    // Nothing to repeat: no character yet, or one without width.
+    if (state->combine_width < 1) break;
     const int row_width = THISROWWIDTH(state);
     count = CSI_ARG_COUNT(args[0]);
     col = state->pos.col + count;

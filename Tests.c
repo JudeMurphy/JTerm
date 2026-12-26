@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 extern size_t ascii_run(const char *, size_t);
 #define FEED(s) terminalFeed(&t, s, sizeof(s)-1)
@@ -339,7 +340,24 @@ static void splitCharacters(void) {
     }
 }
 
+// A character without width, or none at all, must not repeat for ever.
+static void repeatWithoutWidth(void) {
+    static const char *const cases[] = {"\33[b", "\342\200\213\33[b", "\314\201\33[9b"};
+    alarm(20);
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        terminalInit(&t, 3, 10);
+        terminalFeed(&t, cases[i], strlen(cases[i]));
+        terminalFeed(&t, "x\33[2b", 5);
+        VTermPos at;
+        vterm_state_get_cursorpos(t.state, &at);
+        assert(at.row == 0 && at.col == 3);
+        terminalFree(&t);
+    }
+    alarm(0);
+}
+
 int main(void) {
+    repeatWithoutWidth();
     emptyHistory();
     shrinkBelowRegion();
     restoreOutsideWindow();
