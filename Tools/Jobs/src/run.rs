@@ -1,0 +1,306 @@
+//! Several commands in one call, plain text back in the order they were given.
+use crate::queue::{Event, Queue};
+use crate::{Job, write_all};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::process::ExitStatusExt,
+    path::PathBuf,
+    time::Instant,
+};
+
+pub const USAGE: &str =
+    "       jterm-jobs run [--jobs N] [--limit BYTES] COMMAND [ARG ...] ::: COMMAND [ARG ...] ...
+       jterm-jobs sh [--jobs N] [--limit BYTES] 'SHELL LINE' 'SHELL LINE' ...";
+// Agent hosts commonly cut a reply at 30,000 characters.
+const LIMIT: usize = 24_000;
+
+struct Plan {
+    jobs: Vec<Vec<String>>,
+    width: usize,
+    limit: usize,
+}
+
+fn width() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let mut load = [0.0];
+    // SAFETY: getloadavg writes at most one value.
+    let busy = if unsafe { libc::getloadavg(load.as_mut_ptr(), 1) } == 1 {
+        load[0] as usize
+    } else {
+        0
+    };
+    cores.saturating_sub(busy).clamp(2, 32)
+}
+
+fn plan(shell: bool, args: Vec<String>) -> Option<Plan> {
+    let mut args = args.into_iter().peekable();
+    let (mut jobs, mut limit) = (None, LIMIT);
+    while let Some(key) = args.next_if(|a| a.starts_with("--")) {
+        let value = args.next()?.parse().ok()?;
+        match key.as_str() {
+            "--jobs" if (1..=100).contains(&value) => jobs = Some(value),
+            "--limit" => limit = value,
+            _ => return None,
+        }
+    }
+    let words: Vec<String> = args.collect();
+    let list: Vec<Vec<String>> = if shell {
+        let own = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/jbash"));
+        let path = own.filter(|p| p.is_file()).unwrap_or("/bin/bash".into());
+        let path = path.to_str()?.to_owned();
+        words
+            .into_iter()
+            .map(|line| vec![path.clone(), "-c".into(), line])
+            .collect()
+    } else {
+        words
+            .split(|w| w == ":::")
+            .map(<[String]>::to_vec)
+            .collect()
+    };
+    if list.is_empty() || list.len() > 1000 || list.iter().any(|j| j.is_empty() || j[0].is_empty())
+    {
+        return None;
+    }
+    Some(Plan {
+        width: jobs.unwrap_or_else(width).min(list.len()),
+        limit,
+        jobs: list,
+    })
+}
+
+/// Keeps the start and the end. The whole output goes to a private file once it is too long.
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    total: usize,
+    file: Option<Result<(File, PathBuf), String>>,
+}
+
+impl Capture {
+    fn add(&mut self, bytes: &[u8], limit: usize, id: u32, dir: &mut Option<PathBuf>) {
+        self.total += bytes.len();
+        if self.file.is_none() {
+            self.head.extend_from_slice(bytes);
+            if limit == 0 || self.total <= limit {
+                return;
+            }
+            self.file = Some(save(id, &self.head, dir).map_err(|e| e.to_string()));
+            self.tail = self.head.split_off(limit / 4);
+        } else {
+            self.tail.extend_from_slice(bytes);
+            if let Some(Ok((file, _))) = &mut self.file
+                && let Err(e) = file.write_all(bytes)
+            {
+                self.file = Some(Err(e.to_string()));
+            }
+        }
+        let keep = limit - limit / 4;
+        if self.tail.len() > 2 * keep {
+            self.tail.drain(..self.tail.len() - keep);
+        }
+    }
+
+    fn text(mut self, limit: usize) -> Vec<u8> {
+        let Some(file) = self.file else {
+            return self.head;
+        };
+        self.tail
+            .drain(..self.tail.len().saturating_sub(limit - limit / 4));
+        // Cut at line ends where there are any.
+        if let Some(i) = self.head.iter().rposition(|b| *b == b'\n') {
+            self.head.truncate(i + 1);
+        }
+        if let Some(i) = self.tail[..self.tail.len().saturating_sub(1)]
+            .iter()
+            .position(|b| *b == b'\n')
+        {
+            self.tail.drain(..=i);
+        }
+        let gone = self.total - self.head.len() - self.tail.len();
+        let place = match file {
+            Ok((_, path)) => format!("all in {}", path.display()),
+            Err(e) => format!("not saved: {e}"),
+        };
+        if !self.head.ends_with(b"\n") {
+            self.head.push(b'\n');
+        }
+        self.head
+            .extend_from_slice(format!("[... {gone} bytes cut, {place} ...]\n").as_bytes());
+        self.head.append(&mut self.tail);
+        self.head
+    }
+}
+
+fn save(id: u32, start: &[u8], dir: &mut Option<PathBuf>) -> io::Result<(File, PathBuf)> {
+    if dir.is_none() {
+        *dir = Some(
+            tempfile::Builder::new()
+                .prefix("jterm-")
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()?
+                .keep(),
+        );
+    }
+    let path = dir.as_ref().unwrap().join(format!("{id}.log"));
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(start)?;
+    Ok((file, path))
+}
+
+struct Finished {
+    code: i32,
+    note: String,
+    seconds: f64,
+    text: Vec<u8>,
+}
+
+pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
+    let Some(Plan { jobs, width, limit }) = plan(shell, args) else {
+        return Err(io::Error::other(crate::usage()));
+    };
+    let limit = if limit == 0 {
+        0
+    } else {
+        (limit / jobs.len()).max(1000)
+    };
+    let start = Instant::now();
+    let queue = Queue::new(false)?;
+    let mut running: HashMap<u32, (Job, Capture)> = HashMap::new();
+    let mut finished: HashMap<usize, Finished> = HashMap::new();
+    let (mut next, mut shown, mut dir) = (0, 0, None);
+    let (mut first, mut failed) = (0, Vec::new());
+    let mut chunk = vec![0; 65536];
+    while shown < jobs.len() {
+        while next < jobs.len() && running.len() < width {
+            match Job::launch(None, true, &queue, next as u32 + 1, &jobs[next]) {
+                Ok(job) => {
+                    running.insert(next as u32 + 1, (job, Capture::default()));
+                }
+                Err(e) => {
+                    let code = if e.kind() == io::ErrorKind::NotFound {
+                        127
+                    } else {
+                        126
+                    };
+                    let text = format!("{}: {e}\n", jobs[next][0]).into_bytes();
+                    finished.insert(
+                        next,
+                        Finished {
+                            code,
+                            note: "not started".into(),
+                            seconds: 0.0,
+                            text,
+                        },
+                    );
+                }
+            }
+            next += 1;
+        }
+        while let Some(done) = finished.remove(&shown) {
+            let words = &jobs[shown];
+            let line = if shell {
+                words[2].clone()
+            } else {
+                words.join(" ")
+            };
+            shown += 1;
+            if done.code != 0 {
+                failed.push(format!("{shown} ({})", done.note));
+                if first == 0 {
+                    first = done.code;
+                }
+            }
+            let mut name: String = line
+                .trim()
+                .replace(['\n', '\r'], " ")
+                .chars()
+                .take(120)
+                .collect();
+            if name.len() < line.trim().len() {
+                name.push_str(" ...");
+            }
+            let mut out = format!(
+                "== {shown}/{} {}, {:.1} s: {name}\n",
+                jobs.len(),
+                done.note,
+                done.seconds
+            )
+            .into_bytes();
+            out.extend(done.text);
+            if !out.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            write_all(&out)?;
+        }
+        if running.is_empty() {
+            continue;
+        }
+        match queue.wait()? {
+            Event::Shutdown => return Err(io::Error::other("interrupted")),
+            Event::Data(id, _) => {
+                let (job, text) = running.get_mut(&id).unwrap();
+                let n = job.pipes[0].as_mut().unwrap().read(&mut chunk)?;
+                if n == 0 {
+                    job.pipes[0] = None;
+                } else {
+                    text.add(&chunk[..n], limit, id, &mut dir);
+                    continue;
+                }
+            }
+            Event::Child => {}
+            Event::Input | Event::Writable => continue,
+        }
+        let mut ended = Vec::new();
+        for (&id, (job, _)) in &mut running {
+            if job.pipes[0].is_none()
+                && let Some(exit) = job.child.try_wait()?
+            {
+                job.reaped = true;
+                ended.push((id, exit));
+            }
+        }
+        for (id, exit) in ended {
+            let (job, text) = running.remove(&id).unwrap();
+            let (code, note) = match exit.signal() {
+                Some(s) => (128 + s, format!("signal {s}")),
+                None => (
+                    exit.code().unwrap_or(1),
+                    format!("exit {}", exit.code().unwrap_or(1)),
+                ),
+            };
+            let seconds = job.start.elapsed().as_secs_f64();
+            finished.insert(
+                id as usize - 1,
+                Finished {
+                    code,
+                    note,
+                    seconds,
+                    text: text.text(limit),
+                },
+            );
+        }
+    }
+    let result = if failed.is_empty() {
+        "all ok".into()
+    } else {
+        format!("FAILED {}", failed.join(", "))
+    };
+    write_all(
+        format!(
+            "== {} jobs, {width} at once, {:.1} s, {result}\n",
+            jobs.len(),
+            start.elapsed().as_secs_f64()
+        )
+        .as_bytes(),
+    )?;
+    Ok(first as u8)
+}

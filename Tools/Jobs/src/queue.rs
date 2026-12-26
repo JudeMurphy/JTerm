@@ -52,7 +52,7 @@ extern "C" fn stop(_: i32) {
 }
 
 impl Queue {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(input: bool) -> io::Result<Self> {
         // SAFETY: A successful kqueue returns a new file descriptor owned here.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
@@ -60,12 +60,12 @@ impl Queue {
         }
         let queue = Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
-            file_input: immediate_input(0)?,
+            file_input: input && immediate_input(0)?,
         };
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        if !queue.file_input {
+        if input && !queue.file_input {
             queue.register(0, libc::EVFILT_READ, libc::EV_ADD, 0)?;
         }
         // Stop long, quiet jobs when their controller's output pipe disappears.

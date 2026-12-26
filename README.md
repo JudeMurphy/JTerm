@@ -30,20 +30,20 @@ Median of four sessions each, one for Apple Terminal. The JTerm sessions ran sep
 
 ## For AI agents
 
-An agent doesn't need a window to run work. [`jterm-jobs`](Tools/Jobs/README.md) takes jobs as JSON lines and gives the agent what a plain shell doesn't:
-
-- **Side by side:** builds, tests and checks run at the same time, up to a limit you set.
-- **In order where it matters:** a job can wait for others and is skipped if they fail.
-- **Under control:** live output per job, cancellation, and an exit status for each one.
-- **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
+An agent doesn't need a window to run work. [`jterm-jobs`](Tools/Jobs/README.md) runs several commands in one call:
 
 ```sh
-make jobs
-.build/jterm-jobs --jobs 4 <<'JOBS'
-{"op":"run","id":1,"argv":["/usr/bin/head","-n","1","Engine.rs"]}
-{"op":"run","id":2,"argv":["/usr/bin/wc","-l","Engine.rs"],"after":[1]}
-JOBS
+jterm-jobs run git status --short ::: npm run lint ::: wc -l src/app.ts
+jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
 ```
+
+- **Side by side, read in order:** the jobs run at the same time and each result appears in the order you wrote it.
+- **No lost failures:** every job shows its exit status, the last line names the failed ones, and the call returns the first failure. `a & b & wait` returns 0.
+- **Short replies:** long output keeps its start and end. All of it is saved to a private file named in the reply.
+- **Fits the Mac:** the number of jobs at once follows the free cores.
+- **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
+
+For live output, cancellation and jobs that wait for others, the same program takes [JSON lines](Tools/Jobs/README.md#session-contract). Build it alone with `make jobs`.
 
 For a single command, start it directly, that is faster. There is a [skill](.agents/skills/jterm/SKILL.md) for Codex and Claude Code and an [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
 
