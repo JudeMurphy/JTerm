@@ -116,6 +116,30 @@ static void emptyHistory(void) {
     terminalFree(&t);
 }
 
+static void compactHistory(void) {
+    terminalInit(&t,2,104);
+    t.limit=2;
+    FEED("\033[1;38;2;12;34;56mAb\033[0m\tC\033[44m   \033[0m");
+    VTermScreenCell cells[104];
+    for (int c=0; c<104; c++) cells[c]=terminalCell(&t,0,c);
+    FEED("\r\n界e\xcc\x81\r\n\033[8mhidden\033[0m\r\n");
+    assert(terminalHistoryLine(&t,-2)->capacity < 512);
+    for (int c=0; c<104; c++) {
+        VTermScreenCell x=terminalCell(&t,-2,c);
+        assert(x.width==cells[c].width && !memcmp(x.chars,cells[c].chars,sizeof x.chars));
+        assert(!memcmp(&x.attrs,&cells[c].attrs,sizeof x.attrs));
+        assert(vterm_color_is_equal(&x.fg,&cells[c].fg) && vterm_color_is_equal(&x.bg,&cells[c].bg));
+    }
+    assert(terminalCell(&t,-1,0).width==2 && terminalCell(&t,-1,2).chars[1]==0x301);
+    FEED("wrap\r\n");
+    assert(terminalCell(&t,-1,0).attrs.conceal);
+    FEED("end\r\n");
+    assert(terminalCell(&t,-1,0).chars[0]=='w');
+    terminalResize(&t,4,104);
+    assert(terminalCell(&t,0,0).attrs.conceal && terminalCell(&t,1,0).chars[0]=='w');
+    terminalFree(&t);
+}
+
 static void tests(void) {
     char buf[100];
     for (int c=0; c<256; c++) {
@@ -166,6 +190,7 @@ static void tests(void) {
 
 int main(void) {
     emptyHistory();
+    compactHistory();
     tests();
     batchTests();
     terminalInit(&t, 38, 120);

@@ -166,6 +166,26 @@ static void checkSearchMask(void) {
     }
 }
 
+static void checkCompactText(void) {
+    Terminal t;
+    terminalInit(&t,2,40);
+    const char *rows = "AB\tC\033[32mde\033[0m\r\n\r\n";
+    terminalFeed(&t,rows,strlen(rows));
+    Line *line = terminalHistoryLine(&t,-1);
+    unichar text[64];
+    int map[64];
+    for (int width=40; width<=60; width+=20) {
+        if (width!=40) terminalResize(&t,2,width);
+        assert(rowText(&t,-1,0,width,text,map,YES,YES)==width);
+        assert(!line->textCols);
+        for (int c=0; c<width; c++)
+            assert(map[c]==c && text[c]==(c<11 ? "AB      Cde"[c] : ' '));
+    }
+    assert(!cellCandidate(line,0,128));
+    assert(cellCandidate(line,'c'|('D'<<8),0));
+    terminalFree(&t);
+}
+
 static void checkCombiningRows(void) {
     Terminal t;
     terminalInit(&t,2,12);
@@ -375,6 +395,7 @@ static void runChecks(App *app) {
         assert([[view textInRange:match] isEqual:@"src/lib.RS"]);
         checkUnicodeFilter();
         checkSearchMask();
+        checkCompactText();
         checkCombiningRows();
         [view followPrompt];
         // Search again after a full turn of the history ring. Previously negative
