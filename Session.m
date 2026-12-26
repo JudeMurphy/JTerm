@@ -1,6 +1,7 @@
 #import "Session.h"
 #include <fcntl.h>
 #include <libproc.h>
+#include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <util.h>
@@ -75,6 +76,11 @@
     // A source serializes its handlers. Keep parsing and all view access on the main thread.
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
     dispatch_semaphore_t slots = dispatch_semaphore_create(4);
+    // Without a queue the wait fails at once and the bytes go out as they are.
+    int arrivals = kqueue();
+    struct kevent readable;
+    EV_SET(&readable,master,EVFILT_READ,EV_ADD|EV_CLEAR,0,0,NULL);
+    kevent(arrivals,&readable,1,NULL,0,NULL);
     _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,master,0,queue);
     dispatch_source_set_event_handler(_reader, ^{
         char bytes[65536];
@@ -87,7 +93,15 @@
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno == EAGAIN) {
                 // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
-                if (used && used%1024 == 0 && ++retries <= 24) {
+                if (used && used%1024 == 0) {
+                    if (++retries > 16) {
+                        // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one.
+                        struct kevent event;
+                        struct timespec limit = {.tv_nsec=100000};
+                        if (kevent(arrivals,NULL,0,&event,1,&limit) <= 0) break;
+                        retries = 0;
+                        continue;
+                    }
                     for (int i=0; i<32; i++) {
 #if defined(__arm64__)
                         __builtin_arm_yield();
@@ -108,7 +122,10 @@
             dispatch_semaphore_signal(slots);
         });
     });
-    dispatch_source_set_cancel_handler(_reader, ^{ close(master); });
+    dispatch_source_set_cancel_handler(_reader, ^{
+        if (arrivals >= 0) close(arrivals);
+        close(master);
+    });
     dispatch_activate(_reader);
     return self;
 }
