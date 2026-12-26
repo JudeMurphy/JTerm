@@ -10,15 +10,15 @@ The same 24.5 MiB of plain text, colors and UTF-8, on the same M4 MacBook Air.
 
 | Terminal | Time | Speed |
 |---|---:|---:|
-| **JTerm** | **204 ms** | **120 MiB/s** |
-| Rio | 274 ms | 89 MiB/s |
-| Ghostty | 278 ms | 88 MiB/s |
-| kitty | 460 ms | 53 MiB/s |
-| Apple Terminal | 906 ms | 27 MiB/s |
+| **JTerm** | **204 ms** | **120 MiB/s** |
+| Rio | 274 ms | 89 MiB/s |
+| Ghostty | 278 ms | 88 MiB/s |
+| kitty | 460 ms | 53 MiB/s |
+| Apple Terminal | 906 ms | 27 MiB/s |
 
-Finding `src/lib.rs` in 4,096 saved rows of colored output takes **0.1 ms**.
+Finding `src/lib.rs` in 4,096 saved rows of colored output takes **0.1 ms**.
 
-Median of four sessions each, one for Apple Terminal. The JTerm sessions ran separately and took 146 to 271 ms. Display latency is not included. At an idle prompt Rio (44.6 µs) and Ghostty (44.8 µs) answered slightly faster than JTerm (47.2 µs). [All results and test conditions](docs/guide.md#performance)
+Median of four sessions each, one for Apple Terminal. The JTerm sessions ran separately and took 146 to 271 ms. Display latency is not included. At an idle prompt Rio (44.6 µs) and Ghostty (44.8 µs) answered slightly faster than JTerm (47.2 µs). [All results and test conditions](docs/guide.md#performance)
 
 ## What you get
 
