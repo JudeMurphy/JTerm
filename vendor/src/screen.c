@@ -1056,22 +1056,24 @@ void vterm_history_cell(const void *row, int col, int cols, bool reverse, VTermS
   const ScreenCell *intcell = (const ScreenCell *)row + col;
   memcpy(cell->chars, intcell->chars, sizeof cell->chars);
 
-  cell->attrs.bold      = intcell->pen.bold;
-  cell->attrs.underline = intcell->pen.underline;
-  cell->attrs.italic    = intcell->pen.italic;
-  cell->attrs.blink     = intcell->pen.blink;
-  cell->attrs.reverse   = intcell->pen.reverse ^ reverse;
-  cell->attrs.conceal   = intcell->pen.conceal;
-  cell->attrs.strike    = intcell->pen.strike;
-  cell->attrs.font      = intcell->pen.font;
-  cell->attrs.small     = intcell->pen.small;
-  cell->attrs.baseline  = intcell->pen.baseline;
+  // Snapshot once so writes to public bitfields cannot force pen reloads.
+  const ScreenPen pen = intcell->pen;
+  cell->attrs.bold      = pen.bold;
+  cell->attrs.underline = pen.underline;
+  cell->attrs.italic    = pen.italic;
+  cell->attrs.blink     = pen.blink;
+  cell->attrs.reverse   = pen.reverse ^ reverse;
+  cell->attrs.conceal   = pen.conceal;
+  cell->attrs.strike    = pen.strike;
+  cell->attrs.font      = pen.font;
+  cell->attrs.small     = pen.small;
+  cell->attrs.baseline  = pen.baseline;
 
-  cell->attrs.dwl = intcell->pen.dwl;
-  cell->attrs.dhl = intcell->pen.dhl;
+  cell->attrs.dwl = pen.dwl;
+  cell->attrs.dhl = pen.dhl;
 
-  cell->fg = intcell->pen.fg;
-  cell->bg = intcell->pen.bg;
+  cell->fg = pen.fg;
+  cell->bg = pen.bg;
 
   if(col < cols - 1 &&
      intcell[1].chars[0] == (uint32_t)-1)

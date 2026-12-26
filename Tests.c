@@ -151,6 +151,27 @@ static void compactHistory(void) {
     terminalFree(&t);
 }
 
+static void packedRuns(void) {
+    terminalInit(&t,2,16);
+    FEED("a\033[1;3;5;7;9;14;21;73mBC\033[0mdefghijklmno\033[7mP\r\n\r\n");
+    assert(terminalHistoryLine(&t,-1)->packed);
+    int cols;
+    const void *row=terminalRow(&t,-1,&cols);
+    assert(cols==16);
+    VTermScreenCell cell={0};
+    for (int i=0; i<cols; i++) {
+        vterm_history_cell(row,i,cols,true,&cell);
+        bool styled=i==1 || i==2;
+        assert(cell.chars[0]=="aBCdefghijklmnoP"[i] && cell.width==1);
+        assert(cell.attrs.reverse==(!styled && i!=15));
+        assert(cell.attrs.bold==styled && cell.attrs.italic==styled && cell.attrs.blink==styled);
+        assert(cell.attrs.strike==styled && cell.attrs.underline==(styled ? 2 : 0));
+        assert(cell.attrs.font==(styled ? 4 : 0) && cell.attrs.small==styled);
+        assert(cell.attrs.baseline==(styled ? VTERM_BASELINE_RAISE : VTERM_BASELINE_NORMAL));
+    }
+    terminalFree(&t);
+}
+
 static void scrollReuse(void) {
     terminalInit(&t,2,80);
     t.limit=2;
@@ -219,6 +240,7 @@ static void tests(void) {
 int main(void) {
     emptyHistory();
     compactHistory();
+    packedRuns();
     scrollReuse();
     tests();
     prefixTest();

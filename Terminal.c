@@ -75,24 +75,22 @@ enum { CellBytes = (VTERM_MAX_CHARS_PER_CELL+1)*sizeof(uint32_t) + 2*sizeof(VTer
 
 static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, size_t capacity) {
     size_t used = cols;
-    const unsigned char *last = NULL;
-    // Column bytes first, then cell templates with the exclusive run end in chars[0].
-    for (uint32_t i=0; i<cols; i++) {
-        const unsigned char *cell = cells + i*CellBytes;
-        uint32_t chars[2];
-        memcpy(chars,cell,sizeof chars);
-        if (chars[0]>=128 || (chars[0] && chars[1])) return 0;
-        out[i] = chars[0];
-        if (!last || memcmp(last+sizeof i,cell+sizeof i,CellBytes-sizeof i)) {
-            if (used+CellBytes > capacity || (const void *)vterm_row_chars(cells,i) != cell) return 0;
-            if (last) memcpy(out+used-CellBytes,&i,sizeof i);
-            memcpy(out+used,cell,CellBytes);
-            last = cell;
-            used += CellBytes;
-        }
+    // Keep the template fixed for each run, including its unused character slots.
+    for (uint32_t i=0; i<cols; ) {
+        const unsigned char *start = cells + i*CellBytes;
+        if (used+CellBytes > capacity || (const void *)vterm_row_chars(cells,i) != start) return 0;
+        const unsigned char *cell = start;
+        do {
+            uint32_t chars[2];
+            memcpy(chars,cell,sizeof chars);
+            if (chars[0]>=128 || (chars[0] && chars[1])) return 0;
+            out[i++] = chars[0];
+            cell += CellBytes;
+        } while (i<cols && !memcmp(start+sizeof i,cell+sizeof i,CellBytes-sizeof i));
+        memcpy(out+used,&i,sizeof i);
+        memcpy(out+used+sizeof i,start+sizeof i,CellBytes-sizeof i);
+        used += CellBytes;
     }
-    uint32_t end = cols;
-    memcpy(out+used-CellBytes,&end,sizeof end);
     return used;
 }
 
