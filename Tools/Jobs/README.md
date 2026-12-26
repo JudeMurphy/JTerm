@@ -3,7 +3,7 @@
 `make` builds the app and both universal macOS helpers. `make jobs` builds the standalone runner alone. Use it with pipes in an approved working directory. It reads JSON lines from stdin, emits JSON lines on stdout and sends fatal diagnostics to stderr. No app, installation or shell configuration is required.
 
 ```text
-.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]]
+.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]
 ```
 
 ## Session contract
@@ -39,7 +39,7 @@ No logs are stored by default. For approved retention, pass `--logs` with a trus
 
 Use `read` when `ready.jcore` is true. The runner looks for the trusted JUtils installation at `~/.local/lib/libjcore.dylib` under the account home. The file and directories through the home must belong to the user or root, allow no group or other writes and contain no symlinks. Discovery skips changed user identities, environments with `DYLD_*` overrides and isolated homes without a library. `HOME` can rule out a missing installation. Only the account database supplies the load path. Keep the library outside project directories.
 
-Missing or untrusted installations leave `run` available and `read` disabled. Failure to open a trusted installation stops startup. Older hosts may still require the installed file with `--jcore` and its absolute path. Other paths are rejected before loading.
+Missing or untrusted installations leave `run` available and `read` disabled. Failure to open a trusted installation stops startup. A host can name another trusted library at startup with `--jcore` and an absolute path. Verify its origin first, since loading it executes native code.
 
 A read calls the [JUtils API](https://github.com/JudeMurphy/JUtils/blob/main/include/jcore.h) using one handle bound to the launch directory. Reads use the library's operation and size limits. Git, shell execution and writes are excluded from the read interface. Results appear directly in `done.reply` without child events or logs. Inspect the top-level error or every `results` entry. `ok` requires all zero statuses. Source context is advisory and may be incomplete. Verify definitions, callers, omitted files and current contents before editing.
 

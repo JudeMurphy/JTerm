@@ -77,7 +77,14 @@ fn installed_path(home: &Path, uid: libc::uid_t) -> Option<PathBuf> {
 }
 
 impl Core {
-    pub fn discover(required: Option<&Path>) -> io::Result<Option<Self>> {
+    /// Loading a library executes native code. Only the host names one at startup.
+    pub fn discover(chosen: Option<&Path>) -> io::Result<Option<Self>> {
+        if let Some(path) = chosen {
+            if !path.is_absolute() {
+                return Err(io::Error::other("JCore requires an absolute library path"));
+            }
+            return Self::open(path).map(Some);
+        }
         // SAFETY: reading process identities has no preconditions.
         let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
         // A missing file can skip directory services. HOME never authorizes a load.
@@ -93,10 +100,6 @@ impl Core {
         } else {
             account_home(uid).and_then(|home| installed_path(&home, uid))
         };
-        // Older callers can require the installation, never redirect the loader.
-        if required.is_some() && required != installed.as_deref() {
-            return Err(io::Error::other("expected the installed JCore library"));
-        }
         installed.as_deref().map(Self::open).transpose()
     }
 

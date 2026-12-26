@@ -25,7 +25,7 @@ use std::{
 
 const FRAME: usize = 64 * 1024;
 const STREAMS: [&str; 2] = ["stdout", "stderr"];
-const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]]";
+const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]

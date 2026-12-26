@@ -488,13 +488,16 @@ fn input_limits_and_recovery() {
 }
 
 #[test]
-fn caller_cannot_choose_jcore_library() {
-    let output = binary()
-        .args(["--jcore", "/missing/libjcore.dylib"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("installed JCore"));
+fn a_named_library_must_be_absolute_and_never_falls_back() {
+    for (path, message) in [
+        ("libjcore.dylib", "absolute library path"),
+        ("/missing/libjcore.dylib", "/missing/libjcore.dylib"),
+    ] {
+        let output = binary().args(["--jcore", path]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
 }
 
 #[test]
