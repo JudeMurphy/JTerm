@@ -21,6 +21,7 @@ typedef struct {
     VTermScreen *screen;
     VTerm *decoder;
     Line *decoded;
+    struct ScrollRow *scrollRows;
     void *unpacked;
     size_t unpackedSize;
     int rows, cols, history, head, offset, mouse, cursorShape;

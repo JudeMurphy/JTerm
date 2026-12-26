@@ -140,6 +140,23 @@ static void compactHistory(void) {
     terminalFree(&t);
 }
 
+static void scrollReuse(void) {
+    terminalInit(&t,2,80);
+    t.limit=2;
+    FEED("\033[31mred\033[0m\r\nblue\r\nmore\r\n");
+    VTermScreenCell a=terminalCell(&t,-2,0);
+    assert(a.chars[0]=='r' && terminalCell(&t,-1,0).chars[0]=='b');
+    Line *last=t.decoded;
+    VTermScreenCell again=terminalCell(&t,-2,0);
+    assert(t.decoded==last && again.chars[0]=='r' && vterm_color_is_equal(&a.fg,&again.fg));
+    FEED("after\r\n");
+    assert(terminalCell(&t,-1,0).chars[0]=='m');
+    terminalClear(&t);
+    FEED("new\r\nfresh\r\n");
+    assert(terminalCell(&t,-1,0).chars[0]=='n');
+    terminalFree(&t);
+}
+
 static void tests(void) {
     char buf[100];
     for (int c=0; c<256; c++) {
@@ -191,6 +208,7 @@ static void tests(void) {
 int main(void) {
     emptyHistory();
     compactHistory();
+    scrollReuse();
     tests();
     batchTests();
     terminalInit(&t, 38, 120);

@@ -29,6 +29,14 @@ static int property(VTermProp prop, VTermValue *value, void *ctx) {
     return 1;
 }
 
+// Adjacent viewports revisit most rows. Bound the cache and leave wider
+// windows on the same single-row decoder.
+enum { ScrollSlots = 64, ScrollCols = 128 };
+struct ScrollRow {
+    Line *source;
+    VTermScreenCell cells[ScrollCols];
+};
+
 enum RowFormat { RawCells, EncodedText, PackedCells };
 
 static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, enum RowFormat format) {
@@ -45,6 +53,7 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
         line->capacity = size;
     }
     if (t->decoded == line) t->decoded = NULL;
+    if (t->scrollRows) t->scrollRows[t->head % ScrollSlots].source = NULL;
     line->textCols = 0;
     line->missedSearch = 0;
     line->cols = cols;
@@ -185,6 +194,8 @@ static int clearHistory(void *ctx) {
     if (t->decoder) vterm_free(t->decoder);
     t->decoder = NULL;
     t->decoded = NULL;
+    free(t->scrollRows);
+    t->scrollRows = NULL;
     free(t->unpacked);
     t->unpacked = NULL;
     t->unpackedSize = 0;
@@ -327,10 +338,28 @@ void terminalFeed(Terminal *t, const char *data, size_t length) {
     vterm_screen_flush_damage(t->screen);
 }
 
+static const VTermScreenCell *scrollCell(Terminal *t, Line *line, int col) {
+    if (line->cols>ScrollCols || (!line->packed && !line->encoded)) return NULL;
+    if (!t->scrollRows && !col) t->scrollRows = calloc(ScrollSlots,sizeof(struct ScrollRow));
+    if (!t->scrollRows) return NULL;
+    struct ScrollRow *slot = &t->scrollRows[(line-t->lines) % ScrollSlots];
+    if (slot->source != line) {
+        // The renderer visits column zero first. A single random lookup need not fill the cache.
+        if (col) return NULL;
+        const void *row = historyRow(t,line);
+        for (int i=0; i<line->cols; i++)
+            vterm_history_cell(row,i,line->cols,line->reverse,&slot->cells[i]);
+        slot->source = line;
+    }
+    return &slot->cells[col];
+}
+
 VTermScreenCell terminalCell(Terminal *t, int row, int col) {
     Line *line = terminalHistoryLine(t,row);
     if (line) {
         if (col >= 0 && col < line->cols) {
+            const VTermScreenCell *cached = scrollCell(t,line,col);
+            if (cached) return *cached;
             VTermScreenCell cell = {0};
             vterm_history_cell(historyRow(t,line),col,line->cols,line->reverse,&cell);
             return cell;
