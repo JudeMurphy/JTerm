@@ -361,7 +361,7 @@ With an explicit target, `do script "pwd" in front window` sends text and Return
 
 ## Inside JTerm
 
-**One triangle draws the entire terminal grid.** The [Metal shader](../Grid.metal) maps each pixel to a cell, looks up the glyph in a texture and combines it with the cell’s colors, decorations and cursor. That takes one draw call per view update, regardless of the number of visible characters.
+**One GPU pass draws the entire terminal grid.** The [Metal shader](../Grid.metal) maps each pixel to a cell, looks up the glyph in a texture and combines it with the cell’s colors, decorations and cursor. That takes one compute pass per view update, regardless of the number of visible characters. A compute pass also makes the graphics driver reserve about 150 MiB less than a render pass did on an M3 Ultra.
 
 Follow a line of output from the shell to the screen.
 

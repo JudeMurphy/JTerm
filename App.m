@@ -1278,6 +1278,9 @@ int main(void) {
         setenv("TERM_PROGRAM","JTerm",1);
         setenv("TERM_PROGRAM_VERSION","0.2",1);
         if (!getenv("LANG")) setenv("LANG","en_US.UTF-8",1);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            @autoreleasepool { [Renderer preparePipeline:NULL]; }
+        });
         [NSApplication sharedApplication];
         __attribute__((objc_precise_lifetime)) App *delegate = [App new];
         NSApp.delegate = delegate;

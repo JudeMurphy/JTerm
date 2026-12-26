@@ -35,7 +35,7 @@ NSString *cellString(VTermScreenCell cell) {
 @implementation Renderer {
     CAMetalLayer *_layer;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipeline;
+    id<MTLComputePipelineState> _pipeline;
     id<MTLTexture> _atlas;
     NSMutableDictionary<NSData *, NSNumber *> *_glyphs;
     NSFont *_fonts[4];
@@ -48,36 +48,44 @@ NSString *cellString(VTermScreenCell cell) {
     int _frame;
 }
 
-- (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error {
-    if (!(self = [super init])) return nil;
-    _layer = layer;
-    _layer.device = MTLCreateSystemDefaultDevice();
-    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    _layer.opaque = YES;
-    _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
-    if (!_layer.device) {
++ (id<MTLComputePipelineState>)makePipeline:(NSError **)error {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
         if (error) *error = [NSError errorWithDomain:@"JTerm" code:1 userInfo:
             @{NSLocalizedDescriptionKey:@"JTerm requires a Metal-capable graphics device."}];
         return nil;
     }
-    // Shaders and command submission are shared by all tabs.
-    static id<MTLCommandQueue> queue;
-    static id<MTLRenderPipelineState> pipeline;
-    if (!queue) queue = [_layer.device newCommandQueue];
-    _queue = queue;
-    if (pipeline) { _pipeline = pipeline; return self; }
+
     NSURL *url = [NSBundle.mainBundle URLForResource:@"Grid" withExtension:@"metal"];
     NSString *src = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:error];
     if (!src) return nil;
-    id<MTLLibrary> library = [_layer.device newLibraryWithSource:src options:nil error:error];
+    id<MTLLibrary> library = [device newLibraryWithSource:src options:nil error:error];
     if (!library) return nil;
-    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    desc.vertexFunction = [library newFunctionWithName:@"canvas"];
-    desc.fragmentFunction = [library newFunctionWithName:@"terminal"];
-    desc.colorAttachments[0].pixelFormat = _layer.pixelFormat;
-    _pipeline = [_layer.device newRenderPipelineStateWithDescriptor:desc error:error];
+    return [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"terminal"] error:error];
+}
+
++ (id<MTLComputePipelineState>)preparePipeline:(NSError **)error {
+    // Share one successful compilation. A failed warmup can retry with error reporting.
+    static id<MTLComputePipelineState> pipeline;
+    @synchronized (Renderer.class) {
+        if (!pipeline) pipeline = [self makePipeline:error];
+        return pipeline;
+    }
+}
+
+- (instancetype)initWithLayer:(CAMetalLayer *)layer error:(NSError **)error {
+    if (!(self = [super init])) return nil;
+    _pipeline = [Renderer preparePipeline:error];
     if (!_pipeline) return nil;
-    pipeline = _pipeline;
+    static id<MTLCommandQueue> queue;
+    if (!queue) queue = [_pipeline.device newCommandQueue];
+    _queue = queue;
+    _layer = layer;
+    _layer.device = _pipeline.device;
+    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _layer.framebufferOnly = NO;
+    _layer.opaque = YES;
+    _layer.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
     return self;
 }
 
@@ -228,17 +236,16 @@ retry:
     }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
     if (!drawable) return;
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = drawable.texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLCommandBuffer> cmd = [_queue commandBuffer];
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-    [enc setRenderPipelineState:_pipeline];
-    [enc setFragmentBuffer:grid offset:0 atIndex:0];
-    [enc setFragmentBytes:&layout length:sizeof layout atIndex:1];
-    [enc setFragmentTexture:_atlas atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    [enc setComputePipelineState:_pipeline];
+    [enc setBuffer:grid offset:0 atIndex:0];
+    [enc setBytes:&layout length:sizeof layout atIndex:1];
+    [enc setTexture:_atlas atIndex:0];
+    [enc setTexture:drawable.texture atIndex:1];
+    // Whole groups, since older Intel GPUs reject partial ones. The shader skips the overhang.
+    [enc dispatchThreadgroups:MTLSizeMake((drawable.texture.width+15)/16,(drawable.texture.height+15)/16,1)
+        threadsPerThreadgroup:MTLSizeMake(16,16,1)];
     [enc endEncoding];
     [cmd presentDrawable:drawable];
     _frames[slot] = cmd;

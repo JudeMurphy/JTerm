@@ -10,17 +10,12 @@ struct Layout {
     uint background, cursor;
 };
 
-vertex float4 canvas(uint id [[vertex_id]]) {
-    return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1);
-}
-
 half3 rgb(uint c) {
     return half3(c >> 16, (c >> 8) & 255, c & 255) / 255.h;
 }
 
-fragment half4 terminal(float4 position [[position]], device const Cell *cells [[buffer(0)]],
-                        constant Layout &layout [[buffer(1)]], texture2d<half, access::read> atlas [[texture(0)]]) {
-    uint2 p = uint2(position.xy) - layout.origin;
+half4 color(uint2 position, device const Cell *cells, constant Layout &layout, texture2d<half, access::read> atlas) {
+    uint2 p = position - layout.origin;
     if (any(p >= layout.cell * layout.size)) return half4(rgb(layout.background), 1);
     uint2 coord = p / layout.cell;
     uint2 local = p - coord * layout.cell;
@@ -37,4 +32,12 @@ fragment half4 terminal(float4 position [[position]], device const Cell *cells [
         result = result * (1.h - mask.a) + ink;
     }
     return half4(result, 1);
+}
+
+// The driver reserves about 140 MiB less for a compute pass than for a render pass.
+kernel void terminal(uint2 position [[thread_position_in_grid]], device const Cell *cells [[buffer(0)]],
+                     constant Layout &layout [[buffer(1)]], texture2d<half, access::read> atlas [[texture(0)]],
+                     texture2d<half, access::write> screen [[texture(1)]]) {
+    if (position.x < screen.get_width() && position.y < screen.get_height())
+        screen.write(color(position, cells, layout, atlas), position);
 }

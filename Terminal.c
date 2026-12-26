@@ -281,15 +281,16 @@ void terminalResize(Terminal *t, int rows, int cols) {
 #ifndef M4TERM_REFERENCE
 extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
 
-// At the bottom of a normal screen, the last rows-1 CRLF lines replace
-// everything visible. Parse those normally to push the old screen in order,
-// then append the intervening rows to history without expanding every cell.
+// The last rows-1 CRLF lines replace the scrolling region. Only a
+// full-screen scroll needs the intervening rows in history.
 static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
     VTermState *s = t->state;
-    if (t->rows < 2 || t->rows > 512 || t->cols > 65535 || t->alternate ||
-        s->pos.row != t->rows-1 || s->pos.col || s->at_phantom ||
+    int bottom = SCROLLREGION_BOTTOM(s);
+    int rows = bottom - s->scrollregion_top;
+    if (rows < 2 || rows > 512 || t->cols > 65535 || t->alternate ||
+        s->pos.row != bottom-1 || s->pos.col || s->at_phantom ||
         s->lineinfo[s->pos.row].doublewidth || s->lineinfo[s->pos.row].doubleheight ||
-        s->scrollregion_top || SCROLLREGION_BOTTOM(s) != t->rows ||
+        (!s->scrollregion_top && bottom != t->rows) ||
         s->mode.leftrightmargin || s->mode.insert || s->mode.screen ||
         s->protected_cell || s->gsingle_set || !t->vt->mode.utf8 ||
         t->vt->parser.state != NORMAL || t->vt->parser.in_esc ||
@@ -299,13 +300,14 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
     if (memcmp(&s->pen,&initial,sizeof initial)) return 0;
 
     size_t offsets[1025];
-    int count = (int)scan_rows(data,length,t->cols,t->rows,&offsets);
+    int count = (int)scan_rows(data,length,t->cols,rows,&offsets);
     if (!count) return 0;
-    if (count <= t->rows) return vterm_input_write(t->vt,data,offsets[count]);
+    if (count <= rows) return vterm_input_write(t->vt,data,offsets[count]);
     // Process the first row too: the cursor may have returned over existing text.
     vterm_input_write(t->vt,data,offsets[1]);
-    int tail = count - (t->rows-1);
+    int tail = count - (rows-1);
     vterm_input_write(t->vt,data+offsets[tail],offsets[count]-offsets[tail]);
+    if (s->scrollregion_top) return offsets[count];
     for (int i=1; i<tail; i++) {
         // Keep CR for empty rows since zero length denotes expanded cells.
         size_t bytes = offsets[i+1]-offsets[i]-2;

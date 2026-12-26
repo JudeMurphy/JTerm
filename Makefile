@@ -90,12 +90,23 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) $(CORE) Tests.c -o $@
 
+.build/reader-test: Tests/Reader.m Session.m $(CORE) $(HEADERS)
+	mkdir -p .build
+	$(CC) $(FLAGS) -fobjc-arc $(CORE) $< -framework Cocoa -o $@
+
+.build/render/test: Tests/Render.m Renderer.m Grid.metal $(CORE) $(HEADERS)
+	mkdir -p .build/render
+	cp Grid.metal .build/render/
+	$(CC) $(FLAGS) -fobjc-arc $(CORE) Renderer.m $< $(FRAMEWORKS) -o $@
+
 .build/reference: Tests.c $(CORE) $(HEADERS)
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test .build/compare-test test-agent test-jobs
+test: .build/test .build/reader-test .build/render/test .build/compare-test test-agent test-jobs
 	.build/test
+	.build/reader-test
+	.build/render/test
 	.build/compare-test
 
 .build/exec-test: Tests/Exec.rs Makefile rust-toolchain.toml

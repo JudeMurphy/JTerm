@@ -36,6 +36,57 @@ static void prefixTest(void) {
     assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
 }
 
+static int countDamage(VTermRect rect, void *user) {
+    ++*(int *)user;
+    return 1;
+}
+
+static void wrappedRun(void) {
+    terminalInit(&t,4,16);
+    FEED("1234567890123456");
+    int damage=0;
+    const VTermScreenCallbacks cb={.damage=countDamage};
+    vterm_screen_set_callbacks(t.screen,&cb,&damage);
+    vterm_screen_set_damage_merge(t.screen,VTERM_DAMAGE_CELL);
+    FEED("abcdefghijklmnop");
+    assert(vterm_state_get_lineinfo(t.state,1)->continuation);
+    for (int i=0;i<16;i++) assert(terminalCell(&t,1,i).chars[0]=='a'+i);
+#ifndef M4TERM_REFERENCE
+    assert(damage==1);
+#endif
+    FEED("xy\xcc\x81\033[2b");
+    assert(terminalCell(&t,2,1).chars[1]==0x301 && terminalCell(&t,2,3).chars[0]=='y');
+    terminalFree(&t);
+}
+
+static int countMove(VTermRect dest, VTermRect src, void *user) {
+    ++*(int *)user;
+    return 1;
+}
+
+static void regionBatch(void) {
+    Terminal original;
+    terminalInit(&t,8,80);
+    terminalInit(&original,8,80);
+    int moves=0;
+    const VTermScreenCallbacks cb={.moverect=countMove};
+    vterm_screen_set_callbacks(t.screen,&cb,&moves);
+    const char setup[]="above\033[8;1Hbelow\033[2;7r\033[7;1H";
+    terminalFeed(&t,setup,sizeof setup-1);
+    vterm_input_write(original.vt,setup,sizeof setup-1);
+    char data[4096];
+    size_t n=0;
+    for(int i=0;i<128;i++) n+=sprintf(data+n,"\033[32mrow %03d\033[0m\r\n",i);
+    terminalFeed(&t,data,n);
+    vterm_input_write(original.vt,data,n);
+    sameScreen(&t,&original);
+#ifndef M4TERM_REFERENCE
+    assert(moves>0 && moves<=6);
+#endif
+    terminalFree(&original);
+    terminalFree(&t);
+}
+
 static void batchTests(void) {
     static Terminal original;
     terminalInit(&t,7,80);
@@ -299,6 +350,8 @@ int main(void) {
     scrollReuse();
     tests();
     prefixTest();
+    regionBatch();
+    wrappedRun();
     batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];
