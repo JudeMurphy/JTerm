@@ -25,6 +25,7 @@ ls: /nope: No such file or directory
 - The exit status is that of the first failed job in the given order, 0 when all succeed. A signal counts as 128 plus its number, a missing program as 127, another start failure as 126. A usage error is 2.
 - Without `--jobs`, the width is the number of cores minus the current load, at least 2 and at most 32. Give a small number to jobs that use several cores themselves.
 - `--limit` is the output for the whole call, 24,000 bytes by default and at least 1,000 per job. A job over its share shows its start and end, and the reply names a private file (0600) below `TMPDIR` with all of it. The file stays until you or macOS remove it. `--limit 0` shows everything and saves nothing.
+- Do not pipe the call into `head`. When `head` closes the pipe, unfinished jobs are stopped, and the shell reports the status of `head`, usually 0. Use a small `--limit`.
 - Stdin is `/dev/null`. A job ends when its output closes, so a server left in the background keeps the call open. INT, HUP or TERM ends the jobs of the call.
 
 ## JSON session

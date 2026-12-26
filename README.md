@@ -1,6 +1,6 @@
 ![JTerm, a terminal for macOS by Jude Murphy](docs/images/jterm.jpg)
 
-**A native macOS terminal that finishes 401,408 lines of output in 0.20 seconds.** Rust reads the output, Metal draws the whole grid in one call. No terminal we tested got through output faster, and none used less memory while waiting.
+**A native macOS terminal that finishes 401,408 lines of output in 0.20 seconds.** Rust reads the output, Metal draws the whole grid in one call. While it waits for you, it uses the least memory of the terminals we tested.
 
 ## How it compares
 
@@ -18,20 +18,27 @@ Finding `src/lib.rs` in 4,096 saved rows of colored output takes **0.1 ms**.
 
 Median of four sessions each, one for Apple Terminal. The JTerm sessions ran separately and took 146 to 271 ms. Display latency is not included. At an idle prompt Rio (44.6 µs) and Ghostty (44.8 µs) answered slightly faster than JTerm (47.2 µs). [All results and test conditions](docs/guide.md#performance)
 
-A second test ran six terminals next to JTerm on a busy M3 Ultra, 31 rounds in random order. Lower is better.
+A second test ran six other terminals next to JTerm on a busy M3 Ultra, 31 rounds in random order. Lower is better.
 
 | | JTerm | Ghostty | Rio | Alacritty | kitty | WezTerm | iTerm2 | First |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| Plain output, 2 MiB (ms) | 29.4 | 34.3 | 37.6 | 39.9 | 48.3 | 61.9 | 71.5 | Tie with Ghostty and Rio |
-| Full screen redraw, 512 KiB (ms) | 7.0 | 8.1 | 9.2 | 13.2 | 11.5 | 29.6 | 34.7 | Tie with Ghostty |
-| Launch to first prompt (ms) | 163 | 288 | 345 | 383 | 570 | 156 | 1,166 | Tie with WezTerm |
-| Reply to a cursor query (µs) | 50 | 66 | 83 | 79 | 253 | 4,537 | 13,144 | **JTerm** |
+| Launch to first prompt (ms) | 157 | 288 | 345 | 383 | 570 | 156 | 1,166 | Tie with WezTerm |
+| Plain output, 2 MiB (ms) | 31.7 | 34.3 | 37.6 | 39.9 | 48.3 | 61.9 | 71.5 | Tie with Ghostty and Alacritty |
+| Colored output, 1 MiB (ms) | 15.9 | 16.7 | 16.7 | 19.4 | 26.4 | 33.1 | 103.7 | Tie with Ghostty, Rio and Alacritty |
+| UTF-8 output (ms) | 8.2 | 8.4 | 9.8 | 10.6 | 15.4 | 20.4 | 120.2 | Tie with Ghostty, Rio and Alacritty |
+| Emoji output (ms) | 8.1 | 8.8 | 8.7 | 9.5 | 13.2 | 19.4 | 57.9 | Tie with Ghostty, Rio and Alacritty |
+| Long lines (ms) | 9.2 | 8.3 | 8.3 | 9.4 | 14.2 | 19.2 | 35.0 | **Ghostty** |
+| Full screen redraw (ms) | 8.8 | 8.1 | 9.2 | 13.2 | 11.5 | 29.6 | 34.7 | Tie with Ghostty and Rio |
+| Scroll regions (ms) | 9.2 | 8.0 | 9.1 | 9.1 | 13.5 | 20.3 | 69.0 | **Ghostty** |
+| Reply to a cursor query (µs) | 54 | 66 | 83 | 79 | 253 | 4,537 | 13,144 | **JTerm** |
 | Memory while waiting (MiB) | 42 | 525 | 508 | 68 | 582 | 59 | 557 | **JTerm** |
 | Memory right after 44 MiB of output (MiB) | 513 | 574 | 517 | 888 | 590 | 571 | 611 | Tie with Rio |
-| CPU per MB of output (ms) | 19.8 | 35.5 | 11.8 | 20.2 | 19.0 | 43.9 | 171.8 | **Rio** |
-| CPU at an idle prompt (ms/s) | 0.38 | 2.93 | 38.06 | 0.19 | 2.53 | 1.46 | 30.86 | **Alacritty** |
+| CPU per MB of output (ms) | 22.7 | 35.5 | 11.8 | 20.2 | 19.0 | 43.9 | 171.8 | **Rio and kitty** |
+| CPU at an idle prompt (ms/s) | 0.28 | 2.93 | 38.06 | 0.19 | 2.53 | 1.46 | 30.86 | **Alacritty** |
 
-A place counts as first only with a 5% better median and 22 of 31 rounds won against every other terminal. Rio uses less CPU for the same output, and Alacritty used less at an idle prompt. Launch times include a new home folder each time, and iTerm2 first asked to be moved to Applications. Memory is the footprint macOS reports for one tab. JTerm drops to 42 MiB within about a second of its last frame. Every terminal kept its own default window size. This was a development build of JTerm (545c273). Apple Terminal is missing because it could not be tested on its own. [All rows and p95 values](Benchmarks/terminals-2026-12-26.csv)
+JTerm answers fastest here and waits with the least memory. Ghostty is faster with long lines and scroll regions. Rio and kitty use less CPU for the same output, and Alacritty uses less at an idle prompt.
+
+A terminal counts as faster only with a 5% better median and at least 22 of 31 rounds won. Everything closer is a tie. The other output rows are 512 KiB each. Every terminal kept its own default window size. Launch times include a new home folder each time, and iTerm2 first asked to be moved to Applications. Memory is the footprint macOS reports for one tab. Apple Terminal is missing because it could not be tested on its own. [All rows and p95 values](Benchmarks/terminals-2026-12-26.csv)
 
 ## Why use JTerm
 
@@ -54,7 +61,7 @@ jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
 
 - **Side by side, read in order:** the jobs run at the same time and each result appears in the order you wrote it.
 - **No lost failures:** every job shows its exit status, the last line names the failed ones, and the call returns the first failure. `a & b & wait` returns 0.
-- **Short replies:** long output keeps its start and end. All of it is saved to a private file named in the reply.
+- **Short replies:** long output keeps its start and end. All of it is saved to a private file named in the reply. Use `--limit` for less, never `| head`: that stops unfinished jobs and hides failures.
 - **Fits the Mac:** the number of jobs at once follows the free cores.
 - **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
 
