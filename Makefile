@@ -23,7 +23,7 @@ all: $(BIN) agent jobs
 agent: .build/jterm-exec
 
 JOBS_FLAGS = --locked --manifest-path Tools/Jobs/Cargo.toml --target-dir .build/jobs
-JOBS_SOURCE = Tools/Jobs/Cargo.toml Tools/Jobs/Cargo.lock $(wildcard Tools/Jobs/src/*.rs)
+JOBS_SOURCE = Tools/Jobs/Cargo.toml Tools/Jobs/Cargo.lock $(wildcard Tools/Jobs/src/*.rs Tools/Jobs/src/core/*.rs)
 
 jobs: .build/jterm-jobs
 
