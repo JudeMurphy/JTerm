@@ -237,8 +237,63 @@ static void tests(void) {
     puts("Scanner, wrapping, color, UTF-8, alternate screen, scrollback and resize passed.");
 }
 
+// Shrinking the window below a scroll region crashed on the next line of output.
+static void shrinkBelowRegion(void) {
+    const char *regions[] = {"\033[5;12r","\033[5r","\033[?69h\033[40;60s"};
+    for (int i=0; i<3; i++) {
+        terminalInit(&t,24,80);
+        terminalFeed(&t,regions[i],strlen(regions[i]));
+        terminalResize(&t,3,20);
+        const char *text = "\033[H\n\n\n\nlast\033[2L\033[2M\033[S\033[T\033[2'}\033M";
+        terminalFeed(&t,text,strlen(text));
+        terminalFeed(&t,"\033[H\r\n\n\nend",9);
+        assert(terminalCell(&t,2,0).chars[0]=='e');
+        terminalFree(&t);
+    }
+}
+
+// Restoring a cursor saved in a larger window wrote outside the screen.
+static void restoreOutsideWindow(void) {
+    terminalInit(&t,24,80);
+    terminalFeed(&t,"\033[24;80H\0337",10);
+    terminalResize(&t,3,20);
+    terminalFeed(&t,"\0338x\r\nend",8);
+    assert(terminalCell(&t,1,19).chars[0]=='x' && terminalCell(&t,2,0).chars[0]=='e');
+    terminalFree(&t);
+}
+
+// U+0089 at the start of a line moved the cursor to column -1 and crashed on the next text.
+static void encodedControls(void) {
+    terminalInit(&t,3,20);
+    terminalFeed(&t,"\xc2\x89",2);
+    terminalFeed(&t,"ab\xc2",3);
+    terminalFeed(&t,"\x9b" "c\xc2\x80\xc3\xa9",6);
+    const uint32_t want[] = {'a','b','c',0xe9,0};
+    for (int i=0; i<5; i++) assert(terminalCell(&t,0,i).chars[0]==want[i]);
+    terminalFree(&t);
+}
+
+// The second half of a character after plain text became U+FFFD.
+static void splitCharacters(void) {
+    const char *text = "ab\xc3\xa9z\xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x98\x80!";
+    const uint32_t want[] = {'a','b',0xe9,'z',0x65e5,UINT32_MAX,0x672c,UINT32_MAX,' ',0x1f600,UINT32_MAX,'!',0};
+    int size = strlen(text);
+    for (int a=0; a<=size; a++) for (int b=a; b<=size; b++) {
+        terminalInit(&t,3,20);
+        if (a) terminalFeed(&t,text,a);
+        if (b>a) terminalFeed(&t,text+a,b-a);
+        if (b<size) terminalFeed(&t,text+b,size-b);
+        for (int i=0; i<13; i++) assert(terminalCell(&t,0,i).chars[0]==want[i]);
+        terminalFree(&t);
+    }
+}
+
 int main(void) {
     emptyHistory();
+    shrinkBelowRegion();
+    restoreOutsideWindow();
+    encodedControls();
+    splitCharacters();
     compactHistory();
     packedRuns();
     scrollReuse();

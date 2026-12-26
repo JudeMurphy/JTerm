@@ -281,9 +281,13 @@ static int on_text(const char bytes[], size_t len, void *user)
   int npoints = 0;
   size_t eaten = 0;
 
+  // Text and a character split across two reads must share one UTF-8 decoder.
+  VTermEncodingInstance *gl = &state->encoding[state->gl_set];
+  if(state->vt->mode.utf8 && gl->enc == state->encoding_utf8.enc)
+    gl = &state->encoding_utf8;
   VTermEncodingInstance *encoding =
     state->gsingle_set     ? &state->encoding[state->gsingle_set] :
-    !(bytes[eaten] & 0x80) ? &state->encoding[state->gl_set] :
+    !(bytes[eaten] & 0x80) ? gl :
     state->vt->mode.utf8   ? &state->encoding_utf8 :
                              &state->encoding[state->gr_set];
 
@@ -320,7 +324,15 @@ static int on_text(const char bytes[], size_t len, void *user)
   if(state->gsingle_set && npoints)
     state->gsingle_set = 0;
 
-  int i = 0;
+  // Encoded control characters have no glyph. Their width of -1 would move the cursor back.
+  int i, kept = 0;
+  for(i = 0; i < npoints; i++)
+    if(codepoints[i] >= 0x20 && (codepoints[i] < 0x7f || codepoints[i] >= 0xa0))
+      codepoints[kept++] = codepoints[i];
+  if(!(npoints = kept))
+    return eaten;
+
+  i = 0;
 
   /* This is a combining char. that needs to be merged with the previous
    * glyph output */
@@ -597,6 +609,9 @@ static void savecursor(VTermState *state, int save)
     VTermPos oldpos = state->pos;
 
     state->pos = state->saved.pos;
+    // The window may have shrunk since the cursor was saved.
+    if(state->pos.row >= state->rows) state->pos.row = state->rows - 1;
+    if(state->pos.col >= state->cols) state->pos.col = state->cols - 1;
 
     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, state->saved.mode.cursor_visible);
     settermprop_bool(state, VTERM_PROP_CURSORBLINK,   state->saved.mode.cursor_blink);
@@ -2003,6 +2018,16 @@ static int on_resize(int rows, int cols, void *user)
     UBOUND(state->scrollregion_bottom, state->rows);
   if(state->scrollregion_right > -1)
     UBOUND(state->scrollregion_right, state->cols);
+
+  // A smaller window can end above or left of the region. Drop it, as DECSTBM does.
+  if(SCROLLREGION_BOTTOM(state) <= state->scrollregion_top) {
+    state->scrollregion_top    = 0;
+    state->scrollregion_bottom = -1;
+  }
+  if(SCROLLREGION_RIGHT(state) <= SCROLLREGION_LEFT(state)) {
+    state->scrollregion_left  = 0;
+    state->scrollregion_right = -1;
+  }
 
   VTermStateFields fields = {
     .pos       = state->pos,
