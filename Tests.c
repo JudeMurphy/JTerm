@@ -99,6 +99,23 @@ static void batchTests(void) {
     puts("Batched history matches normal parsing across scroll, modes and resize.");
 }
 
+static void emptyHistory(void) {
+    terminalInit(&t, 3, 80);
+    assert(sizeof t < sizeof(Line)*HistoryLimit);
+    assert(!t.lines);
+    t.limit=0;
+    FEED("one\r\ntwo\r\nthree\r\n");
+    assert(!t.lines && !t.history);
+    t.limit=2;
+    FEED("four\r\nfive\r\n");
+    assert(t.history==2 && terminalCell(&t,-1,0).chars[0]=='t');
+    terminalClear(&t);
+    assert(!t.lines && !t.history);
+    FEED("six\r\n");
+    assert(t.history==1 && terminalCell(&t,-1,0).chars[0]=='f');
+    terminalFree(&t);
+}
+
 static void tests(void) {
     char buf[100];
     for (int c=0; c<256; c++) {
@@ -148,6 +165,7 @@ static void tests(void) {
 }
 
 int main(void) {
+    emptyHistory();
     tests();
     batchTests();
     terminalInit(&t, 38, 120);

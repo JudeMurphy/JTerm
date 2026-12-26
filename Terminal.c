@@ -30,8 +30,12 @@ static int property(VTermProp prop, VTermValue *value, void *ctx) {
 }
 
 static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, bool encoded) {
-    Line *line = &t->lines[t->head];
     if (!t->limit) { t->scrolled++; return 1; }
+    if (!t->lines) {
+        t->lines = calloc(HistoryLimit, sizeof(Line));
+        if (!t->lines) return 0;
+    }
+    Line *line = &t->lines[t->head];
     if (line->capacity < size) {
         void *p = realloc(line->cells, size);
         if (!p) return 0;
@@ -116,10 +120,13 @@ static int clearHistory(void *ctx) {
     if (t->decoder) vterm_free(t->decoder);
     t->decoder = NULL;
     t->decoded = NULL;
-    for (int i = 0; i < HistoryLimit; i++) {
-        free(t->lines[i].cells);
-        free(t->lines[i].text);
-        t->lines[i] = (Line){0};
+    if (t->lines) {
+        for (int i = 0; i < HistoryLimit; i++) {
+            free(t->lines[i].cells);
+            free(t->lines[i].text);
+        }
+        free(t->lines);
+        t->lines = NULL;
     }
     t->historyRevision++;
     t->offset = t->head = t->history = 0;
