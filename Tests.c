@@ -36,6 +36,34 @@ static void prefixTest(void) {
     assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
 }
 
+static int countMove(VTermRect dest, VTermRect src, void *user) {
+    ++*(int *)user;
+    return 1;
+}
+
+static void regionBatch(void) {
+    Terminal original;
+    terminalInit(&t,8,80);
+    terminalInit(&original,8,80);
+    int moves=0;
+    const VTermScreenCallbacks cb={.moverect=countMove};
+    vterm_screen_set_callbacks(t.screen,&cb,&moves);
+    const char setup[]="above\033[8;1Hbelow\033[2;7r\033[7;1H";
+    terminalFeed(&t,setup,sizeof setup-1);
+    vterm_input_write(original.vt,setup,sizeof setup-1);
+    char data[4096];
+    size_t n=0;
+    for(int i=0;i<128;i++) n+=sprintf(data+n,"\033[32mrow %03d\033[0m\r\n",i);
+    terminalFeed(&t,data,n);
+    vterm_input_write(original.vt,data,n);
+    sameScreen(&t,&original);
+#ifndef M4TERM_REFERENCE
+    assert(moves>0 && moves<=6);
+#endif
+    terminalFree(&original);
+    terminalFree(&t);
+}
+
 static void batchTests(void) {
     static Terminal original;
     terminalInit(&t,7,80);
@@ -299,6 +327,7 @@ int main(void) {
     scrollReuse();
     tests();
     prefixTest();
+    regionBatch();
     batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];
