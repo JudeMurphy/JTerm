@@ -22,7 +22,8 @@ printf '\n// Rebuild test\n' >> Grid.metal
 make -j4 -W Grid.metal CC='sh check-output' "${targets[@]}"
 for app in .build/JTerm{,Checks}.app; do
     codesign --verify --strict --all-architectures "$app"
-    lipo "$app/Contents/MacOS/JTerm" -verify_arch arm64 x86_64
+    lipo "$app/Contents/MacOS/JTerm" -verify_arch arm64
+    lipo "$app/Contents/MacOS/JTerm" -verify_arch x86_64
     cmp Grid.metal "$app/Contents/Resources/Grid.metal"
 done
 
