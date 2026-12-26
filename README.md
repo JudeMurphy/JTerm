@@ -1,6 +1,4 @@
-<h1 align="center">
-  <img src="docs/images/jterm.webp" width="100%" alt="JTerm, a terminal for macOS by Jude Murphy">
-</h1>
+![JTerm, a terminal for macOS by Jude Murphy](docs/images/jterm.jpg)
 
 **A native macOS terminal that finishes 401,408 lines of output in 0.20 seconds.** Rust reads the output, Metal draws the whole grid in one call. It outran every terminal we tested.
 
@@ -8,13 +6,13 @@
 
 The same 24.5 MiB of plain text, colors and UTF-8, on the same M4 MacBook Air. **Improvement** is how much faster JTerm is than that terminal.
 
-| Terminal | Time | Speed | Improvement |
+| Terminal | Time (ms) | Speed (MiB/s) | Improvement |
 |---|---:|---:|---:|
-| **JTerm** | **204 ms** | **120 MiB/s** | **Fastest** |
-| Rio | 274 ms | 89 MiB/s | 1.3× faster |
-| Ghostty | 278 ms | 88 MiB/s | 1.4× faster |
-| kitty | 460 ms | 53 MiB/s | 2.3× faster |
-| Apple Terminal | 906 ms | 27 MiB/s | 4.4× faster |
+| **JTerm** | **204** | **120** | **Fastest** |
+| Rio | 274 | 89 | 1.3× faster |
+| Ghostty | 278 | 88 | 1.4× faster |
+| kitty | 460 | 53 | 2.3× faster |
+| Apple Terminal | 906 | 27 | 4.4× faster |
 
 Finding `src/lib.rs` in 4,096 saved rows of colored output takes **0.1 ms**.
 
