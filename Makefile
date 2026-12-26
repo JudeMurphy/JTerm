@@ -10,7 +10,7 @@ BIN = $(APP)/Contents/MacOS/JTerm
 CHECK = .build/JTermChecks.app
 CHECK_BIN = $(CHECK)/Contents/MacOS/JTerm
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText
-all: $(BIN)
+all: $(BIN) agent jobs
 
 .build/engine-%.a: Engine.rs Makefile rust-toolchain.toml
 	mkdir -p .build

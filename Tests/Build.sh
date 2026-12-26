@@ -6,6 +6,11 @@ trap 'rm -rf "$work"' EXIT
 cp -R Makefile *.c *.h *.m *.metal Engine.rs rust-toolchain.toml Info.plist JTerm.icns JTerm.sdef vendor Tools Tests Benchmarks "$work/"
 cd "$work"
 
+# A default build includes both command-line helpers from a clean tree.
+make -n > default-build.log
+grep -F 'lipo .build/jterm-exec -verify_arch arm64' default-build.log
+grep -F 'lipo .build/jterm-jobs -verify_arch arm64' default-build.log
+
 # Reproduce the denied output path without changing macOS privacy settings.
 cat > check-output <<'SH'
 for arg do

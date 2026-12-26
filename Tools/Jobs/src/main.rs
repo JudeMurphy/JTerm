@@ -25,7 +25,7 @@ use std::{
 
 const FRAME: usize = 64 * 1024;
 const STREAMS: [&str; 2] = ["stdout", "stderr"];
-const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]";
+const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]]";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
@@ -277,7 +277,7 @@ impl Config {
         if preview.is_some() && logs.is_none() {
             return Err(bad());
         }
-        let core = lib.map(|path| Core::open(Path::new(&path))).transpose()?;
+        let core = Core::discover(lib.as_deref().map(Path::new))?;
         let capacity = jobs.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(32))
         });

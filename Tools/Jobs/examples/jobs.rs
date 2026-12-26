@@ -2,10 +2,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::process::ExitStatusExt,
-    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::Barrier,
     thread,
@@ -129,16 +128,13 @@ fn direct(stats: &mut Stats, n: usize, waves: usize, expected: &[u8]) {
     });
 }
 
-fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], library: Option<&PathBuf>) {
+fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], read: bool) {
     let mut command = Command::new(".build/jterm-jobs");
     command
         .arg("--jobs")
         .arg(n.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    if let Some(path) = library {
-        command.arg("--jcore").arg(path);
-    }
     let started = Instant::now();
     let mut runner = command.spawn().unwrap();
     let mut tx = runner.stdin.take().unwrap();
@@ -149,7 +145,11 @@ fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], library: Opt
         assert!(rx.read_line(&mut line).unwrap() > 0);
         serde_json::from_str::<Value>(&line).unwrap()
     };
-    assert_eq!(event()["event"], "ready");
+    let ready = event();
+    assert_eq!(ready["event"], "ready");
+    if read {
+        assert_eq!(ready["jcore"], true, "requires installed JCore");
+    }
     for wave in 0..waves {
         let begin = if wave == 0 { started } else { Instant::now() };
         let base = n * wave + 1;
@@ -157,7 +157,7 @@ fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], library: Opt
         let mut seen = vec![false; n];
         let mut bytes = vec![Vec::new(); n];
         for id in base..base + n {
-            let row = if library.is_some() {
+            let row = if read {
                 json!({"op":"read","id":id,"reads":[["head","-n","1","Engine.rs"]]})
             } else {
                 json!({"op":"run","id":id,"argv":["/usr/bin/head","-n","1","Engine.rs"]})
@@ -182,7 +182,7 @@ fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], library: Opt
                 }
                 "done" => {
                     assert!(!seen[i] && row["ok"] == true, "{row}");
-                    if library.is_some() {
+                    if read {
                         assert_eq!(
                             row["reply"]["results"][0]["out"]
                                 .as_str()
@@ -207,7 +207,6 @@ fn jobs(stats: &mut Stats, n: usize, waves: usize, expected: &[u8], library: Opt
 }
 
 fn main() {
-    let lib = PathBuf::from(env::var_os("JCORE").expect("JCORE absolute path"));
     let first = fs::read("Engine.rs").unwrap();
     let expected = first.split_inclusive(|b| *b == b'\n').next().unwrap();
     println!(
@@ -222,7 +221,7 @@ fn main() {
                 if k == 0 {
                     direct(&mut stats[k], n, waves, expected)
                 } else {
-                    jobs(&mut stats[k], n, waves, expected, (k == 2).then_some(&lib))
+                    jobs(&mut stats[k], n, waves, expected, k == 2)
                 }
             }
         }

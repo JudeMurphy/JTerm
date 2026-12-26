@@ -91,7 +91,7 @@ Check `ready.jobs` for actual capacity. Send one JSON object per line, up to 64 
 
 Drain stdout and stderr while sending requests. Closing stdin drains accepted work. Send `{"op":"cancel","id":3}` to cancel one pending job or kill its running group. A full event pipe delays cancellation. If the reader cannot resume, close the event pipe or send SIGTERM to the runner and wait for exit. Verify unfinished work before retrying. The [reliability tests](../Tools/Jobs/tests/session.rs) cover a stalled reader, interleaved streams, cancellation, malformed requests and 100 queued tasks.
 
-For [repeated reads](#background-job-throughput), an optional JUtils library runs in the same process. Pass `--jcore` with the **host-approved absolute path** to `libjcore.dylib`. Send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
+For [repeated reads](#background-job-throughput), `jterm-jobs` automatically discovers the [trusted JCore installation](../Tools/Jobs/README.md#in-process-reads) at `~/.local/lib/libjcore.dylib`. When `ready.jcore` is true, send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
 
 One runner serves one approved project and permission boundary. Validate every operation before submission. A `run` request can execute arbitrary programs with the caller's access. See the [protocol and limits](../Tools/Jobs/README.md) for scheduling, cancellation and log retention. To opt out, close the session and stop invoking the runner.
 
@@ -208,12 +208,12 @@ Each request read the first line of `Engine.rs` on the M4 above. **JCore handled
 
 The [Rust benchmark](../Tools/Jobs/examples/jobs.rs) rotated the three routes across six batches per width. Each batch issued 24 waves at width 1 and four waves otherwise. Direct launches used prepared worker threads. Each runner batch included startup and shutdown. JCore serviced requests serially in one session. The driver checked every status and byte. [Raw results](../Benchmarks/jobs.csv) include first and warm wave latencies, CPU milliseconds per request, average cores and peak RSS in MiB. Darwin `wait4` records usage for each direct child or runner. Peak RSS is the largest value reported for one child. Driver CPU and memory are excluded. The first request at width 1 took 1.857 ms with JCore versus 0.897 ms directly at the median. Filesystem caches stayed warm. These figures measure repeated reads only. Builds, terminal rendering and model time are outside this test.
 
-To reproduce, build [JUtils](https://github.com/JudeMurphy/JUtils) with its `scripts/release.sh`, then run from this checkout with `JCORE` set to the absolute path of that trusted build's `dist/libjcore.dylib`.
+To reproduce on a host with the trusted [JUtils](https://github.com/JudeMurphy/JUtils) library installed, run from this checkout.
 
 ```sh
 make jobs
 cargo build --locked --release --manifest-path Tools/Jobs/Cargo.toml --target-dir .build/jobs --example jobs
-JCORE="$JCORE" .build/jobs/release/examples/jobs
+.build/jobs/release/examples/jobs
 ```
 
 ### Search and scrollback

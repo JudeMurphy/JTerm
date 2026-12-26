@@ -488,10 +488,19 @@ fn input_limits_and_recovery() {
 }
 
 #[test]
-#[ignore = "set JCORE to the absolute path of a trusted libjcore.dylib"]
+fn caller_cannot_choose_jcore_library() {
+    let output = binary()
+        .args(["--jcore", "/missing/libjcore.dylib"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("installed JCore"));
+}
+
+#[test]
+#[ignore = "requires the installed JCore library"]
 fn jcore_reads_between_jobs() {
-    let lib = env::var("JCORE").unwrap();
-    let mut c = Client::open(&["--jcore", &lib]);
+    let mut c = Client::open(&[]);
     assert_eq!(c.ready["jcore"], true);
     c.send(json!({"op":"run","id":1,"argv":["/usr/bin/true"]}));
     c.send(json!({"op":"read","id":2,"reads":[["head","-n","1","Cargo.toml"],["index","files","src","main.rs"]],"after":[1]}));

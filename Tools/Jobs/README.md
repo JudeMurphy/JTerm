@@ -1,9 +1,9 @@
 # JTerm background jobs
 
-`make jobs` builds the standalone, universal macOS runner. Use it with pipes in an approved working directory. It reads JSON lines from stdin, emits JSON lines on stdout and sends fatal diagnostics to stderr. No app, installation or shell configuration is required.
+`make` builds the app and both universal macOS helpers. `make jobs` builds the standalone runner alone. Use it with pipes in an approved working directory. It reads JSON lines from stdin, emits JSON lines on stdout and sends fatal diagnostics to stderr. No app, installation or shell configuration is required.
 
 ```text
-.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]
+.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]]
 ```
 
 ## Session contract
@@ -31,13 +31,15 @@ Successful launches emit `started`. Each `output` event carries `stream` (`stdou
 
 No logs are stored by default. For approved retention, pass `--logs` with a trusted existing parent directory. The runner creates a private session directory (0700) named in `ready.logs`. Files `ID.stdout` and `ID.stderr` (0600) contain raw output and persist until the caller removes them. Account for secrets and disk usage. Optional `--preview N` limits the streamed bytes per stream, including zero, while full logs continue to disk.
 
-## Optional JCore
+## In-process reads
 
 ```jsonl
 {"op":"read","id":3,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}
 ```
 
-Only the host can set `--jcore` at startup. Loading a library executes native code. Verify its origin independently and use a trusted absolute path. The runner fails closed if loading or opening a session fails. `ready.jcore` reports whether JCore was enabled.
+Use `read` when `ready.jcore` is true. The runner looks for the trusted JUtils installation at `~/.local/lib/libjcore.dylib` under the account home. The file and directories through the home must belong to the user or root, allow no group or other writes and contain no symlinks. Discovery skips changed user identities, environments with `DYLD_*` overrides and isolated homes without a library. `HOME` can rule out a missing installation. Only the account database supplies the load path. Keep the library outside project directories.
+
+Missing or untrusted installations leave `run` available and `read` disabled. Failure to open a trusted installation stops startup. Older hosts may still require the installed file with `--jcore` and its absolute path. Other paths are rejected before loading.
 
 A read calls the [JUtils API](https://github.com/JudeMurphy/JUtils/blob/main/include/jcore.h) using one handle bound to the launch directory. Reads use the library's operation and size limits. Git, shell execution and writes are excluded from the read interface. Results appear directly in `done.reply` without child events or logs. Inspect the top-level error or every `results` entry. `ok` requires all zero statuses. Source context is advisory and may be incomplete. Verify definitions, callers, omitted files and current contents before editing.
 
@@ -45,7 +47,7 @@ Each read runs synchronously. A large index scan delays stream delivery and canc
 
 ## Verify
 
-Run `make test-jobs` from the JTerm checkout. To include the optional integration test, export `JCORE` with the absolute path to a trusted JUtils build of `dist/libjcore.dylib` and run the following after `make jobs`.
+Run `make test-jobs` from the JTerm checkout. To include the integration test on a host with JCore installed, run the following after `make`.
 
 ```sh
 JTERM_JOBS="$PWD/.build/jterm-jobs" cargo test --locked --manifest-path Tools/Jobs/Cargo.toml \
