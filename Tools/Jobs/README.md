@@ -35,7 +35,7 @@ ls: /nope: No such file or directory
 .build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--no-jcore | --jcore /absolute/libjcore.dylib]
 ```
 
-For a JSON session that only launches programs, use `jterm-jobs --jobs 4 --no-jcore` to skip library discovery and loading. The runner reports `ready.jcore` as false and rejects `read` requests. Omit `--no-jcore` for in-process reads. Combining it with `--jcore` is an error.
+Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default loads JCore at the first runnable `read`. `ready.jcore` means the runner accepts reads. Check `done.ok` because discovery or loading can still fail. Use `--no-jcore` to disable reads or `--jcore` to require a trusted absolute path at startup. The options conflict.
 
 ## Session contract
 
@@ -70,7 +70,7 @@ A JSON session stores no logs by default. For approved retention, pass `--logs` 
 
 Use `read` when `ready.jcore` is true. Both JBash sessions and JTerm jobs automatically look for the [JUtils](https://github.com/JudeMurphy/JUtils) library at `~/.local/lib/libjcore.dylib` under the account home on macOS. The file must belong to the user. Directories through the home must belong to the user or root. No symlinks or group or other write bits are allowed. Discovery skips mismatched IDs, `DYLD_*` environments and isolated homes without a library. `HOME` can rule out a missing file. Only the account database supplies the path.
 
-The host checks native loadability through the open descriptor, then loads the library and resolves the four v1 symbols for open, read, free and close. Initializers can run before symbol checks. A missing symbol closes the handle. An absent or incompatible installation leaves ordinary operations available and native reads disabled. A host can still require a reviewed library with `--jcore` and an absolute path. Explicit errors stop startup. Keep libraries outside projects and verify their provenance separately. Loading executes native code and symbol names alone cannot prove implementation safety. Never accept a library path from a request.
+In a mixed batch the account lookup can overlap independent launches. A later independent program may start before the first read completes. Use `after` whenever order matters. On the first runnable read the host checks the installation, verifies native loadability through the open descriptor, loads the library and resolves the four v1 symbols for open, read, free and close. Initializers can run before symbol checks. A missing symbol closes the handle. If initialization fails, the read and subsequent reads fail without retrying the load. Programs can still run. A host can still require a reviewed library with `--jcore` and an absolute path. Explicit errors stop startup. Keep libraries outside projects and verify their provenance separately. Loading executes native code and symbol names alone cannot prove implementation safety. Never accept a library path from a request.
 
 A read calls the [JUtils API](https://github.com/JudeMurphy/JUtils/blob/main/include/jcore.h) using one handle bound to the launch directory. Reads use the library's operation and size limits. Git, shell execution and writes are excluded from the read interface. Results appear directly in `done.reply` without child events or logs. Inspect the top-level error or every `results` entry. `ok` requires all zero statuses. Source context is advisory and may be incomplete. Verify definitions, callers, omitted files and current contents before editing.
 

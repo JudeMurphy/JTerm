@@ -461,7 +461,32 @@ impl Runner {
             } else if task.after.iter().any(|d| self.outcomes[d].is_none()) {
                 i += 1;
             } else {
-                let Task { id, work, .. } = self.waiting.remove(i).unwrap();
+                // Start independent programs while the first synchronous read loads JCore.
+                // Reserve its slot and never cross a dependency or reorder programs.
+                let mut next = i;
+                if let Some(core @ Core::Pending(..)) = self.config.core.as_mut()
+                    && self.running.len() + 1 < self.config.capacity
+                {
+                    let mut independent = self
+                        .waiting
+                        .range(i + 1..)
+                        .take_while(|t| t.after.is_empty());
+                    if matches!(task.work, Work::Read(_)) {
+                        if let Some(offset) =
+                            independent.position(|t| matches!(t.work, Work::Run(_)))
+                        {
+                            core.lookup();
+                            next += offset + 1;
+                        }
+                    } else if self.running.is_empty()
+                        && independent
+                            .take(self.config.capacity - 1)
+                            .any(|t| matches!(t.work, Work::Read(_)))
+                    {
+                        core.lookup();
+                    }
+                }
+                let Task { id, work, .. } = self.waiting.remove(next).unwrap();
                 match work {
                     Work::Read(reads) => {
                         match self

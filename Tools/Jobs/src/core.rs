@@ -20,7 +20,16 @@ impl Drop for Library {
     }
 }
 
-pub struct Core {
+pub enum Core {
+    Pending(
+        libc::uid_t,
+        Option<std::thread::JoinHandle<Option<PathBuf>>>,
+    ),
+    Loaded(Session),
+    Failed,
+}
+
+pub struct Session {
     _library: Library,
     session: *mut c_void,
     read: Read,
@@ -106,7 +115,7 @@ impl Core {
         {
             return Ok(None);
         }
-        Ok(account_home(uid).and_then(|home| Self::installed(&home, uid)))
+        Ok(Some(Self::Pending(uid, None)))
     }
 
     fn installed(home: &Path, uid: libc::uid_t) -> Option<Self> {
@@ -189,17 +198,46 @@ impl Core {
             if session.is_null() {
                 return Err(io::Error::other("JCore could not open this directory"));
             }
-            Ok(Self {
+            Ok(Self::Loaded(Session {
                 _library: library,
                 session,
                 read,
                 free,
                 close,
-            })
+            }))
+        }
+    }
+
+    // Only directory services can overlap a launch. Keep native code on the runner thread.
+    pub fn lookup(&mut self) {
+        if let Self::Pending(uid, slot @ None) = self {
+            let uid = *uid;
+            *slot = std::thread::Builder::new()
+                .spawn(move || account_home(uid))
+                .ok();
         }
     }
 
     pub fn read(&mut self, request: &Value) -> io::Result<Value> {
+        if let Self::Pending(uid, lookup) = self {
+            let home = match lookup.take() {
+                Some(job) => job.join().ok().flatten(),
+                None => account_home(*uid),
+            };
+            // Cache failure too. Never repeat native initializers after a bad ABI.
+            *self = home
+                .and_then(|dir| Self::installed(&dir, *uid))
+                .unwrap_or(Self::Failed);
+        }
+        match self {
+            Self::Loaded(session) => session.read(request),
+            _ => Err(io::Error::other("JCore disabled")),
+        }
+    }
+}
+
+impl Session {
+    fn read(&mut self, request: &Value) -> io::Result<Value> {
         let input = CString::new(serde_json::to_vec(request)?)?;
         // SAFETY: Exclusive access to the live session, one free for each response.
         unsafe {
@@ -214,7 +252,7 @@ impl Core {
     }
 }
 
-impl Drop for Core {
+impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: Only this value owns the session. Its library is still loaded.
         unsafe { (self.close)(self.session) }
@@ -270,6 +308,11 @@ mod tests {
         fs::write(
             &src,
             r#"
+            #include <stdio.h>
+            __attribute__((constructor)) static void loaded(void) {
+                FILE *f = fopen(MARKER, "a");
+                if (f) { fputc('L', f); fclose(f); }
+            }
             static int handle;
             void *jcore_open_v1(void) { return &handle; }
             char *jcore_read_v1(void *h, const char *req) { return "true"; }
@@ -279,10 +322,12 @@ mod tests {
         )
         .unwrap();
         // A loadable library with one missing v1 operation must also fall back.
+        let marker = home.join("loaded");
         let build = |args: &[&str]| {
             assert!(
                 Command::new("/usr/bin/cc")
                     .arg("-dynamiclib")
+                    .arg(format!("-DMARKER=\"{}\"", marker.display()))
                     .args(args)
                     .arg(&src)
                     .arg("-o")
@@ -293,17 +338,30 @@ mod tests {
             );
         };
         build(&["-Djcore_close_v1=wrong_version"]);
-        assert!(Core::installed(&home, uid).is_none());
+        let pending = || {
+            let dir = home.clone();
+            Core::Pending(uid, Some(std::thread::spawn(move || Some(dir))))
+        };
+        let mut incompatible = pending();
+        assert!(!marker.exists());
+        for _ in 0..2 {
+            assert!(incompatible.read(&Value::Null).is_err());
+        }
+        assert_eq!(fs::read(&marker).unwrap(), b"L");
         let error = Core::discover(Some(&file)).err().unwrap();
         assert!(error.to_string().contains("jcore_close_v1"));
         fs::remove_file(&file).unwrap();
         build(&["-arch", "x86_64", "-arch", "arm64"]);
-        let mut core = Core::installed(&home, uid).unwrap();
+        fs::remove_file(&marker).unwrap();
+        let mut core = pending();
+        assert!(!marker.exists(), "loaded before first read");
         assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
-        drop(core);
         let bad = home.join("bad");
         fs::write(&bad, b"invalid").unwrap();
         fs::rename(bad, file).unwrap();
+        assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
+        assert_eq!(fs::read(marker).unwrap(), b"L");
+        drop(core);
         assert!(Core::installed(&home, uid).is_none());
     }
 }

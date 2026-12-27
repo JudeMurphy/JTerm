@@ -553,6 +553,50 @@ fn jcore_reads_between_jobs() {
     c.finish();
 }
 
+#[test]
+#[ignore = "requires the installed JCore library"]
+fn first_read_shares_its_wave_with_independent_programs() {
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    for request in [
+        json!({"op":"read","id":1,"reads":[["head","-n","1","Cargo.toml"]]}),
+        json!({"op":"run","id":2,"argv":["/usr/bin/true"]}),
+        json!({"op":"run","id":3,"argv":["/usr/bin/true"],"after":[1]}),
+    ] {
+        writeln!(input, "{request}").unwrap();
+    }
+    for (jobs, expected) in [("1", [1, 2, 3]), ("2", [2, 1, 3])] {
+        let out = binary()
+            .env("HOME", env::var_os("HOME").unwrap())
+            .args(["--jobs", jobs])
+            .stdin(input.reopen().unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let mut order = Vec::new();
+        let mut done = Vec::new();
+        for line in out.stdout.lines() {
+            let e: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let id = e["id"].as_u64().unwrap_or_default();
+            match e["event"].as_str().unwrap() {
+                "ready" => assert_eq!(e["jcore"], true),
+                "queued" => {}
+                "started" => order.push(id),
+                "done" => {
+                    assert_eq!(e["ok"], true);
+                    if id == 1 {
+                        order.push(id);
+                    }
+                    done.push(id);
+                }
+                _ => panic!("unexpected event {e}"),
+            }
+        }
+        assert_eq!(order, expected);
+        done.sort_unstable();
+        assert_eq!(done, [1, 2, 3]);
+    }
+}
+
 fn together(args: &[&str]) -> (Option<i32>, String) {
     let out = binary().args(args).output().unwrap();
     assert!(
