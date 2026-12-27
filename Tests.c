@@ -487,6 +487,46 @@ static void scanPause(void) {
 
 static void feedText(Terminal *t, const char *text) { terminalFeed(t,text,strlen(text)); }
 
+static void rowsAre(Terminal *t, const char *letters) {
+    for (int row=0; letters[row]; row++) {
+        uint32_t want = letters[row]=='.' ? 0 : letters[row];
+        assert(terminalCell(t,row,0).chars[0]==want && terminalCell(t,row,t->cols-1).chars[0]==want);
+    }
+}
+
+// Scrolls over the full width move row numbers, not cells.
+static void rowsMove(void) {
+    static const struct { const char *steps, *rows; } cases[] = {
+        {"\33[2;5r\33[2;1H\33M", "a.bcdf"},              // Reverse line feed in a region.
+        {"\33[2;5r\33[2;1H\33M\33M\33M", "a...bf"},
+        {"\33[2;5r\33[2;1H\33[9L", "a....f"},            // More than the region has.
+        {"\33[3;1H\33[2L", "ab..cd"},                    // Insert and delete lines.
+        {"\33[3;1H\33[2M", "abef.."},
+        {"\33[2;4r\33[S", "acd.ef"},                     // Scroll up and down.
+        {"\33[2;4r\33[T", "a.bcef"},
+        {"\33[2;5r\33[2;1H\33M\33[r\33[S", ".bcdf."},    // One table for regions and the whole screen.
+        {"\33[?1049h\33[HAA\33[1;1H\33[L\33[?1049l", "abcdef"}, // Each screen has its own.
+    };
+    for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
+        Terminal t;
+        terminalInit(&t,6,2);
+        feedText(&t,"aa\r\nbb\r\ncc\r\ndd\r\nee\r\nff");
+        feedText(&t,cases[i].steps);
+        rowsAre(&t,cases[i].rows);
+        // A resize reads the rows in screen order.
+        terminalResize(&t,6,5);
+        for (int row=0; row<6; row++)
+            assert(terminalCell(&t,row,0).chars[0] == (cases[i].rows[row]=='.' ? 0 : cases[i].rows[row]));
+        terminalFree(&t);
+    }
+    // With side margins only a part of each row moves.
+    Terminal t;
+    terminalInit(&t,3,3);
+    feedText(&t,"abc\r\ndef\r\nghi\33[?69h\33[2;3s\33[1;2H\33[L");
+    assert(terminalCell(&t,1,0).chars[0]=='d' && terminalCell(&t,1,1).chars[0]=='b' && terminalCell(&t,2,2).chars[0]=='f');
+    terminalFree(&t);
+}
+
 // An accent, or the second half of an emoji, that arrives in the next read.
 static void accentInNextRead(void) {
     static const struct { const char *first, *second; int row, col; uint32_t base, mark; } cases[] = {
@@ -539,6 +579,7 @@ static void plainSetStaysFast(void) {
 }
 
 int main(void) {
+    rowsMove();
     accentInNextRead();
     plainSetStaysFast();
     randomStreams();

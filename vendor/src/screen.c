@@ -66,7 +66,10 @@ struct VTermScreen
 
   /* buffer will == buffers[0] or buffers[1], depending on altscreen */
   ScreenCell *buffer;
-  int first_row; // Circular primary screen, linearized on resize.
+  /* Which row of the buffer holds each screen row, and as much room to rotate them.
+   * A scroll over the full width moves these numbers instead of the cells. */
+  int *orders[2];
+  int *order;
 
   /* buffer for a single screen row used in scrollback storage callbacks */
   VTermScreenCell *sb_buffer;
@@ -86,11 +89,15 @@ static inline ScreenCell *getcell(const VTermScreen *screen, int row, int col)
     return NULL;
   if(col < 0 || col >= screen->cols)
     return NULL;
-  if(screen->buffer == screen->buffers[BUFIDX_PRIMARY]) {
-    row += screen->first_row;
-    if(row >= screen->rows) row -= screen->rows;
-  }
-  return screen->buffer + (screen->cols * row) + col;
+  return screen->buffer + (screen->cols * screen->order[row]) + col;
+}
+
+static int *new_order(VTermScreen *screen, int rows)
+{
+  int *order = vterm_allocator_malloc(screen->vt, sizeof(int) * 2 * rows);
+  for(int row = 0; row < rows; row++)
+    order[row] = row;
+  return order;
 }
 
 static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
@@ -316,10 +323,17 @@ static int moverect_internal(VTermRect dest, VTermRect src, void *user)
   }
 
 #ifndef M4TERM_REFERENCE
-  if(screen->buffer == screen->buffers[BUFIDX_PRIMARY] &&
-      !dest.start_row && !dest.start_col && !src.start_col &&
-      dest.end_col == screen->cols && src.end_row == screen->rows) {
-    screen->first_row = (screen->first_row + src.start_row) % screen->rows;
+  // The caller erases the rows that come in, so their old cells do not matter.
+  if(!dest.start_col && !src.start_col && dest.end_col == screen->cols) {
+    int top = dest.start_row < src.start_row ? dest.start_row : src.start_row;
+    int end = dest.end_row > src.end_row ? dest.end_row : src.end_row;
+    int *order = screen->order, *spare = order + screen->rows;
+    memcpy(spare, order + top, (end - top) * sizeof(int));
+    memcpy(order + dest.start_row, spare + (src.start_row - top), (src.end_row - src.start_row) * sizeof(int));
+    if(src.start_row > dest.start_row)
+      memcpy(order + dest.end_row, spare, (end - dest.end_row) * sizeof(int));
+    else
+      memcpy(order + top, spare + (src.end_row - top), (dest.start_row - top) * sizeof(int));
     return 1;
   }
 #endif
@@ -561,6 +575,7 @@ static int settermprop(VTermProp prop, VTermValue *val, void *user)
       return 0;
 
     screen->buffer = val->boolean ? screen->buffers[BUFIDX_ALTSCREEN] : screen->buffers[BUFIDX_PRIMARY];
+    screen->order = screen->orders[val->boolean ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
     /* only send a damage event on disable; because during enable there's an
      * erase that sends a damage anyway
      */
@@ -861,15 +876,20 @@ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *us
     screen->sb_buffer = vterm_allocator_malloc(screen->vt, sizeof(VTermScreenCell) * new_cols);
   }
 
-  screen->buffer = screen->buffers[0];
-  if(screen->first_row) {
+  // The rows below are read in the order of the buffer.
+  for(int bufidx = 1; bufidx >= 0; bufidx--) {
+    if(!screen->buffers[bufidx])
+      continue;
+    screen->buffer = screen->buffers[bufidx];
+    screen->order = screen->orders[bufidx];
     size_t stride = sizeof(ScreenCell) * old_cols;
     ScreenCell *linear = vterm_allocator_malloc(screen->vt, stride * old_rows);
     for(int row = 0; row < old_rows; row++)
       memcpy(linear + row * old_cols, getcell(screen, row, 0), stride);
-    vterm_allocator_free(screen->vt, screen->buffers[0]);
-    screen->buffer = screen->buffers[0] = linear;
-    screen->first_row = 0;
+    vterm_allocator_free(screen->vt, screen->buffer);
+    vterm_allocator_free(screen->vt, screen->order);
+    screen->buffer = screen->buffers[bufidx] = linear;
+    screen->order = screen->orders[bufidx] = new_order(screen, old_rows);
   }
   resize_buffer(screen, 0, new_rows, new_cols, !altscreen_active, fields);
   if(screen->buffers[BUFIDX_ALTSCREEN])
@@ -886,7 +906,14 @@ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *us
     fields->lineinfos[BUFIDX_ALTSCREEN] = new_lineinfo;
   }
 
+  if(new_rows != old_rows)
+    for(int bufidx = 0; bufidx < 2; bufidx++)
+      if(screen->orders[bufidx]) {
+        vterm_allocator_free(screen->vt, screen->orders[bufidx]);
+        screen->orders[bufidx] = new_order(screen, new_rows);
+      }
   screen->buffer = altscreen_active ? screen->buffers[BUFIDX_ALTSCREEN] : screen->buffers[BUFIDX_PRIMARY];
+  screen->order = screen->orders[altscreen_active ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
 
   screen->rows = new_rows;
   screen->cols = new_cols;
@@ -991,6 +1018,7 @@ static VTermScreen *screen_new(VTerm *vt)
   screen->buffers[BUFIDX_PRIMARY] = alloc_buffer(screen, rows, cols);
 
   screen->buffer = screen->buffers[BUFIDX_PRIMARY];
+  screen->order = screen->orders[BUFIDX_PRIMARY] = new_order(screen, rows);
 
   screen->sb_buffer = vterm_allocator_malloc(screen->vt, sizeof(VTermScreenCell) * cols);
 
@@ -1004,6 +1032,9 @@ INTERNAL void vterm_screen_free(VTermScreen *screen)
   vterm_allocator_free(screen->vt, screen->buffers[BUFIDX_PRIMARY]);
   if(screen->buffers[BUFIDX_ALTSCREEN])
     vterm_allocator_free(screen->vt, screen->buffers[BUFIDX_ALTSCREEN]);
+  for(int bufidx = 0; bufidx < 2; bufidx++)
+    if(screen->orders[bufidx])
+      vterm_allocator_free(screen->vt, screen->orders[bufidx]);
 
   vterm_allocator_free(screen->vt, screen->sb_buffer);
 
@@ -1176,6 +1207,7 @@ void vterm_screen_enable_altscreen(VTermScreen *screen, int altscreen)
     vterm_get_size(screen->vt, &rows, &cols);
 
     screen->buffers[BUFIDX_ALTSCREEN] = alloc_buffer(screen, rows, cols);
+    screen->orders[BUFIDX_ALTSCREEN] = new_order(screen, rows);
   }
 }
 
