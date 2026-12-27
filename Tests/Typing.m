@@ -45,7 +45,7 @@ static NSString *line(TerminalView *view) {
 
 // Runs until the first line is as expected. The limit only ends a broken run.
 static void expect(TerminalView *view, NSString *text, const char *name) {
-    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:20];
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:10];
     while (![line(view) isEqual:text]) {
         [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         if (limit.timeIntervalSinceNow < 0) {
@@ -149,7 +149,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSString *key = i%2 ? @"8" : @"1", *bytes = i%2 ? @"38<" : @"31<";
         double start = CACurrentMediaTime();
         press(view,key,key,i%2 ? 28 : 18,0);
-        while (![line(view) isEqual:bytes]) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        expect(view,bytes,"timed key");
         [view updateLayer];
         times[i] = (CACurrentMediaTime()-start)*1000;
     }
