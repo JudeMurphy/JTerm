@@ -1,4 +1,5 @@
 #include "Terminal.h"
+#include "vterm_internal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -366,7 +367,63 @@ static void doubleWidthInOneColumn(void) {
     terminalFree(&t);
 }
 
+// Text with accents, wide and joined characters goes into the row as one run.
+// The same bytes one at a time must give the same cells, cursor and wrap.
+static void mixedRuns(void) {
+    static const char *const cases[] = {
+        "caf\303\251 na\303\257ve \346\227\245\346\234\254 ok",         // One and two columns.
+        "\303\2511234567\346\227\245x",                                 // Wide, one column left.
+        "\303\25112345678\303\251y",                                    // Fills the row, then wraps.
+        "\303\2511234567e\314\201z",                                    // Mark after the last-but-one cell.
+        "\303\251\346\227\245\314\201a\342\200\215b",                   // Marks on wide and plain.
+        "\33[?7l\303\25112345678\346\227\245\303\237!",                 // No wrap.
+        "abcdef\33[1;2H\33[4h\303\251\346\227\245",                      // Insert mode.
+        "\33#6\303\251\346\227\24512345",                              // Double-width row.
+        "\33[31;1m\303\251\346\227\245\33[0m\303\237\33[3b",             // Pen, then repeat.
+        "\303\251\346\227\245\303(\346\227",                          // Broken and cut bytes.
+    };
+    for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
+        Terminal whole, bytes;
+        terminalInit(&whole,4,10);
+        terminalInit(&bytes,4,10);
+        size_t length = strlen(cases[i]);
+        terminalFeed(&whole,cases[i],length);
+        for (size_t j=0; j<length; j++) terminalFeed(&bytes,cases[i]+j,1);
+        sameScreen(&whole,&bytes);
+        assert(whole.state->at_phantom == bytes.state->at_phantom);
+        assert(whole.state->combine_width == bytes.state->combine_width);
+        assert(!memcmp(&whole.state->combine_pos,&bytes.state->combine_pos,sizeof(VTermPos)));
+        terminalFree(&whole);
+        terminalFree(&bytes);
+    }
+    // Fixed cells, since both sides above share the code for one character.
+    terminalInit(&t,2,4);
+    FEED("\303\251\346\227\245\303\237x");
+    assert(terminalCell(&t,0,0).chars[0] == 0xe9 && terminalCell(&t,0,0).width == 1);
+    assert(terminalCell(&t,0,1).chars[0] == 0x65e5 && terminalCell(&t,0,1).width == 2);
+    assert(terminalCell(&t,0,3).chars[0] == 0xdf);
+    assert(terminalCell(&t,1,0).chars[0] == 'x' && t.state->lineinfo[1].continuation);
+    terminalFree(&t);
+    terminalInit(&t,2,10);
+    FEED("abc\33[1;2H\33[4h\303\251"); // Insert mode moves the rest.
+    assert(terminalCell(&t,0,0).chars[0] == 'a' && terminalCell(&t,0,1).chars[0] == 0xe9);
+    assert(terminalCell(&t,0,2).chars[0] == 'b' && terminalCell(&t,0,3).chars[0] == 'c');
+    terminalFree(&t);
+}
+
+// Inserting a wide character moved the rest by one column and overwrote a letter.
+static void insertWide(void) {
+    terminalInit(&t,2,6);
+    FEED("abc\33[1;2H\33[4h\346\227\245");
+    assert(terminalCell(&t,0,0).chars[0] == 'a' && terminalCell(&t,0,1).chars[0] == 0x65e5);
+    assert(terminalCell(&t,0,1).width == 2);
+    assert(terminalCell(&t,0,3).chars[0] == 'b' && terminalCell(&t,0,4).chars[0] == 'c');
+    terminalFree(&t);
+}
+
 int main(void) {
+    insertWide();
+    mixedRuns();
     doubleWidthInOneColumn();
     repeatWithoutWidth();
     emptyHistory();

@@ -283,7 +283,7 @@ extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
 
 // The last rows-1 CRLF lines replace the scrolling region. Only a
 // full-screen scroll needs the intervening rows in history.
-static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
+static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wasted) {
     VTermState *s = t->state;
     int bottom = SCROLLREGION_BOTTOM(s);
     int rows = bottom - s->scrollregion_top;
@@ -301,6 +301,7 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
 
     size_t offsets[1025];
     int count = (int)scan_rows(data,length,t->cols,rows,&offsets);
+    *wasted = count <= rows;
     if (!count) return 0;
     if (count <= rows) return vterm_input_write(t->vt,data,offsets[count]);
     // Process the first row too: the cursor may have returned over existing text.
@@ -317,12 +318,15 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length) {
 }
 #endif
 
+enum { MissLimit = 64 };
+
 void terminalFeed(Terminal *t, const char *data, size_t length) {
     // Even an in-place edit, wrap change or alternate-screen switch invalidates a snapshot.
     t->screenRevision++;
 #ifndef M4TERM_REFERENCE
     while (length >= 2048) {
-        size_t n = scrollBatch(t,data,length);
+        bool wasted = false;
+        size_t n = scrollBatch(t,data,length,&wasted);
         if (!n) {
             // Resume batching after a prompt, partial row or complex control line.
             const char *lf = memchr(data,'\n',length);
@@ -332,6 +336,18 @@ void terminalFeed(Terminal *t, const char *data, size_t length) {
         }
         data += n;
         length -= n;
+        // After many scans in a row that skipped nothing, leave a growing distance
+        // before the next one. Text with long styled lines never gains from them.
+        t->misses = wasted ? t->misses+(t->misses < MissLimit+6) : 0;
+        size_t pause = t->misses > MissLimit ? (size_t)256 << (t->misses-MissLimit) : 0;
+        if (pause && pause < length) {
+            const char *lf = memchr(data+pause,'\n',length-pause);
+            if (!lf) break;
+            n = lf-data+1;
+            vterm_input_write(t->vt,data,n);
+            data += n;
+            length -= n;
+        }
     }
 #endif
     vterm_input_write(t->vt, data, length);

@@ -31,6 +31,7 @@ typedef struct {
     uint32_t foreground, background, cursor, selection;
     unsigned long long scrolled;
     uint64_t historyRevision, screenRevision;
+    int misses; // Row scans in a row that skipped nothing.
     Line *lines;
 } Terminal;
 

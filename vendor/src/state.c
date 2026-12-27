@@ -388,6 +388,13 @@ static int on_text(const char bytes[], size_t len, void *user)
   }
 
   for(; i < npoints; i++) {
+#ifndef M4TERM_REFERENCE
+    int run = vterm_put_run(state, codepoints + i, npoints - i);
+    if(run) {
+      i += run - 1;
+      continue;
+    }
+#endif
     // Try to find combining characters following this
     int glyph_starts = i;
     int glyph_ends;
@@ -442,7 +449,7 @@ static int on_text(const char bytes[], size_t len, void *user)
         .start_col = state->pos.col,
         .end_col   = THISROWWIDTH(state),
       };
-      scroll(state, rect, 0, -1);
+      scroll(state, rect, 0, width > 1 ? -width : -1);
     }
 
     putglyph(state, chars, width, state->pos);
