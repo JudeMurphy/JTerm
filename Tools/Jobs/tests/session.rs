@@ -676,6 +676,48 @@ fn run_cuts_long_output_and_saves_all_of_it() {
 }
 
 #[test]
+fn tail_shortens_only_jobs_that_succeed() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = binary()
+            .env("TMPDIR", dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let saved = |note: &str| {
+        let path = note.split("all in ").nth(1).unwrap();
+        fs::read_to_string(path.strip_suffix(" ...]").unwrap()).unwrap()
+    };
+    let (code, text) = run(&[
+        "sh",
+        "--tail",
+        "2",
+        "seq 1 50",
+        "seq 1 2",
+        "seq 1 9; exit 4",
+        "seq 1 50000",
+        "printf 'a\\n\\nb'",
+        "true",
+    ]);
+    assert_eq!(code, Some(4));
+    let rows: Vec<_> = text.lines().filter(|r| !r.starts_with("== ")).collect();
+    assert!(rows[0].starts_with("[... 135 bytes cut, all in "), "{text}");
+    assert!(saved(rows[0]).starts_with("1\n2\n") && saved(rows[0]).ends_with("49\n50\n"));
+    assert_eq!(rows[1..5], ["49", "50", "1", "2"]);
+    assert_eq!(rows[5..14], ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    assert_eq!(saved(rows[14]).lines().count(), 50000);
+    assert_eq!(rows[15..17], ["49999", "50000"]);
+    assert!(rows[17].starts_with("[... 2 bytes cut, "));
+    assert_eq!(rows[18..], ["", "b"]);
+    // Nothing but the heading, and still the place of the rest.
+    let (code, text) = run(&["run", "--tail", "0", "echo", "hidden", ":::", "true"]);
+    assert_eq!((code, text.lines().count()), (Some(0), 4), "{text}");
+    assert_eq!(saved(text.lines().nth(1).unwrap()), "hidden\n");
+}
+
+#[test]
 fn run_uses_the_given_width() {
     // Each job fails if the other one is running at the same time.
     let dir = tempfile::tempdir().unwrap();

@@ -12,8 +12,8 @@ use std::{
 };
 
 pub const USAGE: &str =
-    "       jterm-jobs run [--jobs N] [--limit BYTES] COMMAND [ARG ...] ::: COMMAND [ARG ...] ...
-       jterm-jobs sh [--jobs N] [--limit BYTES] 'SHELL LINE' 'SHELL LINE' ...";
+    "       jterm-jobs run [--jobs N] [--limit BYTES] [--tail LINES] COMMAND [ARG ...] ::: COMMAND [ARG ...] ...
+       jterm-jobs sh [--jobs N] [--limit BYTES] [--tail LINES] 'SHELL LINE' 'SHELL LINE' ...";
 // Agent hosts commonly cut a reply at 30,000 characters.
 const LIMIT: usize = 24_000;
 
@@ -21,9 +21,17 @@ struct Plan {
     jobs: Vec<Vec<String>>,
     width: usize,
     limit: usize,
+    tail: Option<usize>,
 }
 
-fn width() -> usize {
+/// Free cores. A busy Mac still gets a few at once, since jobs often only wait.
+fn width(cores: usize, busy: usize) -> usize {
+    cores
+        .saturating_sub(busy)
+        .clamp((cores / 4).clamp(4, 32), 32)
+}
+
+fn default_width() -> usize {
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     let mut load = [0.0];
     // SAFETY: getloadavg writes at most one value.
@@ -32,17 +40,18 @@ fn width() -> usize {
     } else {
         0
     };
-    cores.saturating_sub(busy).clamp(2, 32)
+    width(cores, busy)
 }
 
 fn plan(shell: bool, args: Vec<String>) -> Option<Plan> {
     let mut args = args.into_iter().peekable();
-    let (mut jobs, mut limit) = (None, LIMIT);
+    let (mut jobs, mut limit, mut tail) = (None, LIMIT, None);
     while let Some(key) = args.next_if(|a| a.starts_with("--")) {
         let value = args.next()?.parse().ok()?;
         match key.as_str() {
             "--jobs" if (1..=100).contains(&value) => jobs = Some(value),
             "--limit" => limit = value,
+            "--tail" => tail = Some(value),
             _ => return None,
         }
     }
@@ -66,8 +75,9 @@ fn plan(shell: bool, args: Vec<String>) -> Option<Plan> {
         return None;
     }
     Some(Plan {
-        width: jobs.unwrap_or_else(width).min(list.len()),
+        width: jobs.unwrap_or_else(default_width).min(list.len()),
         limit,
+        tail,
         jobs: list,
     })
 }
@@ -105,10 +115,45 @@ impl Capture {
         }
     }
 
-    fn text(mut self, limit: usize) -> Vec<u8> {
-        let Some(file) = self.file else {
-            return self.head;
+    /// Only the last lines. None when all of them fit or they are not at hand.
+    fn last(&mut self, count: usize, id: u32, dir: &mut Option<PathBuf>) -> Option<Vec<u8>> {
+        let kept = if self.file.is_some() {
+            &self.tail
+        } else {
+            &self.head
         };
+        let body = kept.strip_suffix(b"\n").unwrap_or(kept);
+        let start = if count == 0 {
+            kept.len()
+        } else {
+            let mut ends = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n');
+            ends.nth(count - 1)?.0 + 1
+        };
+        if start == 0 {
+            return None;
+        }
+        let shown = kept[start..].to_vec();
+        if self.file.is_none() {
+            self.file = Some(save(id, &self.head, dir).map_err(|e| e.to_string()));
+        }
+        let mut out = self.note(self.total - shown.len());
+        out.extend(shown);
+        Some(out)
+    }
+
+    fn note(&self, gone: usize) -> Vec<u8> {
+        let place = match self.file.as_ref() {
+            Some(Ok((_, path))) => format!("all in {}", path.display()),
+            Some(Err(e)) => format!("not saved: {e}"),
+            None => unreachable!("only cut output has a note"),
+        };
+        format!("[... {gone} bytes cut, {place} ...]\n").into_bytes()
+    }
+
+    fn text(mut self, limit: usize) -> Vec<u8> {
+        if self.file.is_none() {
+            return self.head;
+        }
         self.tail
             .drain(..self.tail.len().saturating_sub(limit - limit / 4));
         // Cut at line ends where there are any.
@@ -122,15 +167,11 @@ impl Capture {
             self.tail.drain(..=i);
         }
         let gone = self.total - self.head.len() - self.tail.len();
-        let place = match file {
-            Ok((_, path)) => format!("all in {}", path.display()),
-            Err(e) => format!("not saved: {e}"),
-        };
         if !self.head.ends_with(b"\n") {
             self.head.push(b'\n');
         }
-        self.head
-            .extend_from_slice(format!("[... {gone} bytes cut, {place} ...]\n").as_bytes());
+        let note = self.note(gone);
+        self.head.extend(note);
         self.head.append(&mut self.tail);
         self.head
     }
@@ -164,7 +205,13 @@ struct Finished {
 }
 
 pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
-    let Some(Plan { jobs, width, limit }) = plan(shell, args) else {
+    let Some(Plan {
+        jobs,
+        width,
+        limit,
+        tail,
+    }) = plan(shell, args)
+    else {
         return Err(io::Error::other(crate::usage()));
     };
     let limit = if limit == 0 {
@@ -269,7 +316,7 @@ pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
             }
         }
         for (id, exit) in ended {
-            let (job, text) = running.remove(&id).unwrap();
+            let (job, mut text) = running.remove(&id).unwrap();
             let (code, note) = match exit.signal() {
                 Some(s) => (128 + s, format!("signal {s}")),
                 None => (
@@ -278,13 +325,17 @@ pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
                 ),
             };
             let seconds = job.start.elapsed().as_secs_f64();
+            // A failed job keeps its usual report, the reason is rarely in the last lines.
+            let last = tail
+                .filter(|_| code == 0)
+                .and_then(|n| text.last(n, id, &mut dir));
             finished.insert(
                 id as usize - 1,
                 Finished {
                     code,
                     note,
                     seconds,
-                    text: text.text(limit),
+                    text: last.unwrap_or_else(|| text.text(limit)),
                 },
             );
         }
@@ -303,4 +354,26 @@ pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
         .as_bytes(),
     )?;
     Ok(first as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::width;
+
+    #[test]
+    fn a_busy_mac_still_runs_several_jobs() {
+        // cores, load, jobs at once
+        for (cores, busy, want) in [
+            (32, 0, 32),
+            (32, 20, 12),
+            (32, 90, 8),
+            (8, 0, 8),
+            (8, 30, 4),
+            (2, 9, 4),
+            (64, 0, 32),
+            (192, 500, 32),
+        ] {
+            assert_eq!(width(cores, busy), want, "{cores} cores, load {busy}");
+        }
+    }
 }
