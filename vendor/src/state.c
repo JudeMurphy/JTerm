@@ -388,6 +388,13 @@ static int on_text(const char bytes[], size_t len, void *user)
   }
 
   for(; i < npoints; i++) {
+#ifndef M4TERM_REFERENCE
+    int run = vterm_put_run(state, codepoints + i, npoints - i);
+    if(run) {
+      i += run - 1;
+      continue;
+    }
+#endif
     // Try to find combining characters following this
     int glyph_starts = i;
     int glyph_ends;

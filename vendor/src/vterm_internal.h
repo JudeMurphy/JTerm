@@ -38,6 +38,7 @@ typedef struct {
 
 size_t ascii_run(const char *, size_t);
 int vterm_put_ascii(VTermState *, const char *, size_t);
+int vterm_put_run(VTermState *, const uint32_t *, int);
 bool vterm_utf8_ready(VTermEncodingInstance *);
 
 struct VTermPen
@@ -297,5 +298,6 @@ VTermEncoding *vterm_lookup_encoding(VTermEncodingType type, char designation);
 
 int vterm_unicode_width(uint32_t codepoint);
 int vterm_unicode_is_combining(uint32_t codepoint);
+int vterm_unicode_columns(uint32_t codepoint);
 
 #endif

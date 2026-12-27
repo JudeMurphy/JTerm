@@ -311,3 +311,20 @@ INTERNAL int vterm_unicode_is_combining(uint32_t codepoint)
 {
   return bisearch(codepoint, combining, sizeof(combining) / sizeof(struct interval) - 1);
 }
+
+// Columns of a character that stands alone, 0 for all others. Remembers the
+// answer, since each one takes two binary searches.
+INTERNAL int vterm_unicode_columns(uint32_t codepoint)
+{
+  static uint8_t known[0x10000]; // Columns plus one.
+  // Relaxed atomics: several terminals can parse at once and all store the same answer.
+  int found = codepoint < 0x10000 ? __atomic_load_n(&known[codepoint], __ATOMIC_RELAXED) : 0;
+  if(found)
+    return found - 1;
+  int columns = vterm_unicode_is_combining(codepoint) ? 0 : vterm_unicode_width(codepoint);
+  if(columns < 0)
+    columns = 0;
+  if(codepoint < 0x10000)
+    __atomic_store_n(&known[codepoint], columns + 1, __ATOMIC_RELAXED);
+  return columns;
+}

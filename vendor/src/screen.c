@@ -236,6 +236,59 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
   return n;
 }
 
+// Writes characters of one or two columns up to the end of the row and moves the
+// cursor. Returns how many. Wraps, clusters and zero width stay with the caller.
+int vterm_put_run(VTermState *state, const uint32_t *points, int count)
+{
+  VTermScreen *screen = state->vt->screen;
+  VTermPos p = state->pos;
+  if(!screen || state->cbdata != screen || state->at_phantom || state->mode.insert ||
+     state->lineinfo[p.row].doublewidth || state->lineinfo[p.row].doubleheight)
+    return 0;
+  ScreenCell *cells = getcell(screen, p.row, 0);
+  ScreenPen pen = screen->pen;
+  pen.protected_cell = state->protected_cell;
+  pen.dwl = pen.dhl = 0;
+  // Nothing below U+0300 combines or is wide. The caller removed the controls.
+  #define COLUMNS(c) ((c) < 0x300 ? 1 : vterm_unicode_columns(c))
+  int n = 0, col = p.col, last = col, width = COLUMNS(points[0]);
+  while(width && col + width <= screen->cols) {
+    int next = n + 1 < count ? COLUMNS(points[n+1]) : -1;
+    if(!next)
+      break;
+    ScreenCell *cell = cells + col;
+    cell->chars[0] = points[n++];
+    cell->chars[1] = 0;
+    cell->pen = pen;
+    if(width == 2)
+      cell[1].chars[0] = (uint32_t)-1;
+    last = col;
+    col += width;
+    if(next < 0)
+      break;
+    width = next;
+  }
+  #undef COLUMNS
+  if(!n)
+    return 0;
+  damagerect(screen, (VTermRect){p.row, p.row+1, p.col, col});
+  if(n == count) {
+    state->combine_chars[0] = points[n-1];
+    state->combine_chars[1] = 0;
+    state->combine_width = col - last;
+    state->combine_pos = (VTermPos){p.row, last};
+  }
+  // As for single characters, the cursor stays on the one that fills the row.
+  if(col < screen->cols)
+    state->pos.col = col;
+  else {
+    state->pos.col = last;
+    if(state->mode.autowrap)
+      state->at_phantom = 1;
+  }
+  return n;
+}
+
 static void sb_pushline_from_row(VTermScreen *screen, int row)
 {
   if(screen->callbacks->sb_pushrow) {
