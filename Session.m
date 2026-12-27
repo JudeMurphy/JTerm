@@ -87,6 +87,7 @@
         size_t used = 0;
         BOOL eof = NO;
         int retries = 0;
+        unsigned long long until = 0;
         while (used < sizeof bytes) {
             ssize_t n = read(master, bytes+used, sizeof bytes-used);
             if (n > 0) { used += n; retries = 0; continue; }
@@ -95,9 +96,13 @@
                 // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
                 if (used && used%1024 == 0) {
                     if (++retries > 48) {
-                        // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one.
+                        // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one,
+                        // up to 1 ms for a piece and 4 ms for a batch.
+                        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                        if (!until) until = now+4000000;
+                        if (now >= until) break;
                         struct kevent event;
-                        struct timespec limit = {.tv_nsec=100000};
+                        struct timespec limit = {.tv_nsec=MIN(1000000,until-now)};
                         if (kevent(arrivals,NULL,0,&event,1,&limit) <= 0) break;
                         retries = 0;
                         continue;

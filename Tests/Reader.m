@@ -9,6 +9,8 @@ static const char *_Atomic script;
 static int waits;
 static size_t fed[8];
 static int feeds;
+static long gap;                    // How long the next piece takes to come, in ns.
+static unsigned long long elapsed;  // The clock only moves while the reader waits.
 
 // K is a full 1 KiB piece, s a short one, . an empty read until the next wait, 0 the end.
 static ssize_t scriptedRead(void) {
@@ -21,6 +23,8 @@ static int scriptedWait(int count, const struct timespec *limit) {
     if (!count) return 0;
     assert(limit && !limit->tv_sec && limit->tv_nsec <= 1000000);
     waits++;
+    elapsed += gap < limit->tv_nsec ? gap : limit->tv_nsec;
+    if (gap > limit->tv_nsec) return 0;
     if (*script == '.') script++;
     return *script && *script != '.';
 }
@@ -33,6 +37,7 @@ static void scriptedFeed(size_t n) {
 
 #define read(fd,bytes,size) scriptedRead()
 #define kevent(queue,changes,n,events,count,limit) scriptedWait(count,limit)
+#define clock_gettime_nsec_np(clock) elapsed
 #define terminalFeed(term,bytes,size) scriptedFeed(size)
 #define execl(...) execl("/usr/bin/true","true",(char *)NULL)
 #include "../Session.m"
@@ -47,6 +52,7 @@ static void run(const char *steps, int count, size_t first, int expectedWaits) {
     @autoreleasepool {
         script = steps;
         waits = feeds = 0;
+        elapsed = 1;
         NSError *error = nil;
         Session *session = [[Session alloc] initWithRows:4 cols:20 directory:@"/" view:[Sink new] error:&error];
         assert(session && !error);
@@ -60,4 +66,9 @@ int main(void) {
     run("K.K.K.K",1,4096,3);   // Slow bulk output reaches the main thread as one batch.
     run("KKs.",1,2053,0);      // A short piece never waits.
     run("K..K",2,1024,1);      // An exact 1 KiB reply goes out after one bounded wait.
+    gap = 500000;
+    run("K.K.K.K",1,4096,3);   // A busy Mac that needs 0.5 ms per piece still gets one batch.
+    run("K.K.K.K.K.K.K.K.K.K.K.K",2,9216,10); // Steady small output is not held back over 4 ms.
+    gap = 3000000;
+    run("K.K",2,1024,1);       // One missing piece costs 1 ms, not 3.
 }
