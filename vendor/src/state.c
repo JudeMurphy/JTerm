@@ -449,7 +449,7 @@ static int on_text(const char bytes[], size_t len, void *user)
         .start_col = state->pos.col,
         .end_col   = THISROWWIDTH(state),
       };
-      scroll(state, rect, 0, -1);
+      scroll(state, rect, 0, width > 1 ? -width : -1);
     }
 
     putglyph(state, chars, width, state->pos);

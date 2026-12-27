@@ -411,7 +411,18 @@ static void mixedRuns(void) {
     terminalFree(&t);
 }
 
+// Inserting a wide character moved the rest by one column and overwrote a letter.
+static void insertWide(void) {
+    terminalInit(&t,2,6);
+    FEED("abc\33[1;2H\33[4h\346\227\245");
+    assert(terminalCell(&t,0,0).chars[0] == 'a' && terminalCell(&t,0,1).chars[0] == 0x65e5);
+    assert(terminalCell(&t,0,1).width == 2);
+    assert(terminalCell(&t,0,3).chars[0] == 'b' && terminalCell(&t,0,4).chars[0] == 'c');
+    terminalFree(&t);
+}
+
 int main(void) {
+    insertWide();
     mixedRuns();
     doubleWidthInOneColumn();
     repeatWithoutWidth();
