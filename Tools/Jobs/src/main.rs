@@ -593,7 +593,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("jterm-jobs: {e}");
+            let _ = writeln!(io::stderr(), "jterm-jobs: {e}");
             ExitCode::from(2)
         }
     }

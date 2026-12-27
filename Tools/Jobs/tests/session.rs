@@ -793,3 +793,42 @@ fn run_refuses_what_it_does_not_know() {
         assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("usage:"));
     }
 }
+
+/// Whoever closes a descriptor or stops reading gets a normal end, no crash.
+#[test]
+fn closed_descriptors_and_a_reader_that_left_are_harmless() {
+    let program = binary().get_program().to_owned();
+    let shell = |script: &str| {
+        let out = Command::new("/bin/bash")
+            .args(["-c", script, "bash"])
+            .arg(&program)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // A child gets the normal signal back: `yes` has to end with its reader.
+    let (code, text) = shell("\"$1\" sh 'yes | head -n 1' 'kill -PIPE $$'");
+    assert_eq!(code, Some(141), "{text}");
+    assert!(text.contains("\ny\n") && text.contains("signal 13"), "{text}");
+    // Whatever is closed, the job runs, its output stays complete and nothing lands in a file of ours.
+    let job = "sh 'echo one; echo two >&2; seq 40000'";
+    let (_, want) = shell(&format!("\"$1\" {job} | grep -c ."));
+    for closed in ["<&-", "2>&-", "<&- 2>&-"] {
+        let (code, text) = shell(&format!("\"$1\" {job} {closed} | grep -c ."));
+        assert_eq!((code, &text), (Some(0), &want), "{closed}");
+    }
+    assert_eq!(shell(&format!("\"$1\" {job} >&-; echo $?")).1, "0\n");
+    // The reader leaves: an error, no signal, so the jobs are cleaned up.
+    let gone = || std::io::pipe().unwrap().1;
+    let status = binary().args(["run", "true"]).stdout(gone()).status();
+    assert_eq!(status.unwrap().code(), Some(2));
+    // Not even the error message has a reader.
+    let status = binary().arg("--unknown").stderr(gone()).status();
+    assert_eq!(status.unwrap().code(), Some(2));
+}
