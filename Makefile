@@ -99,14 +99,20 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	cp Grid.metal .build/render/
 	$(CC) $(FLAGS) -fobjc-arc $(CORE) Renderer.m $< $(FRAMEWORKS) -o $@
 
+.build/render/typing: Tests/Typing.m *.m Grid.metal $(CORE) $(HEADERS)
+	mkdir -p .build/render
+	cp Grid.metal .build/render/
+	$(CC) $(FLAGS) -DM4TERM_TEST -fobjc-arc $(CORE) Profiles.m Session.m Renderer.m $< $(FRAMEWORKS) -o $@
+
 .build/reference: Tests.c $(CORE) $(HEADERS)
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test .build/reader-test .build/render/test .build/compare-test test-agent test-jobs
+test: .build/test .build/reader-test .build/render/test .build/render/typing .build/compare-test test-agent test-jobs
 	.build/test
 	.build/reader-test
 	.build/render/test
+	.build/render/typing
 	.build/compare-test
 
 .build/exec-test: Tests/Exec.rs Makefile rust-toolchain.toml
