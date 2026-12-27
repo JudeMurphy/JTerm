@@ -421,7 +421,128 @@ static void insertWide(void) {
     terminalFree(&t);
 }
 
+static unsigned seed;
+static unsigned pick(unsigned n) { seed = seed*1664525u + 1013904223u; return (seed>>12) % n; }
+
+// Random text, wide letters, marks, broken bytes, colors, cursor moves and modes.
+// In one piece it takes the fast paths, in small pieces it cannot scan rows ahead.
+static void randomStreams(void) {
+    static const char *const parts[] = {
+        "a", "word ", "1234567890", "\303\251", "\346\227\245", "\360\237\231\202", "e\314\201", "\342\200\215",
+        "\357\270\217", "\303", "\346\227", "\377", "\302\240", "\33[31m", "\33[0m", "\33[1;44m", "\33[m",
+        "\r\n", "\r\n", "\r\n", "\n", "\r", "\b", "\t", "\33[K", "\33[2J", "\33[H", "\33[5;3H", "\33[3b", "\33[2@", "\33[2P",
+        "\33[?7l", "\33[?7h", "\33[4h", "\33[4l", "\33#6", "\33#5", "\33[2;5r", "\33[r", "\33[?1049h", "\33[?1049l", "\33(0", "\33(B",
+    };
+    static char stream[24576];
+    for (unsigned round=0; round<60; round++) {
+        seed = round;
+        size_t length = 0;
+        unsigned kinds = round%3 ? 24 : sizeof parts/sizeof *parts; // Mostly text, or everything.
+        while (length+64 < sizeof stream) {
+            const char *part = parts[pick(kinds)];
+            for (unsigned n=1+pick(6); n--; ) { size_t size=strlen(part); memcpy(stream+length,part,size); length+=size; }
+        }
+        Terminal whole, pieces;
+        int rows = 1+pick(12), cols = 1+pick(40);
+        terminalInit(&whole,rows,cols);
+        terminalInit(&pieces,rows,cols);
+        whole.limit = pieces.limit = 60;
+        terminalFeed(&whole,stream,length);
+        for (size_t at=0; at<length; ) {
+            size_t n = pick(2) ? 1 : 1+pick(200);
+            if (n > length-at) n = length-at;
+            terminalFeed(&pieces,stream+at,n);
+            at += n;
+        }
+        sameScreen(&whole,&pieces);
+        assert(whole.state->at_phantom == pieces.state->at_phantom);
+        terminalFree(&whole);
+        terminalFree(&pieces);
+    }
+}
+
+// Rows too long to skip make the scan pause. The first skipped row ends the pause,
+// and neither may change what is on the screen.
+static void scanPause(void) {
+    static char longRows[40000], block[120000];
+    size_t length = 0, used = 0;
+    while (length+64 < sizeof longRows)
+        length += snprintf(longRows+length,sizeof longRows-length,"\33[3%zum\303\251 row %zu goes past the edge\33[0m\r\n",length%8,length);
+    Terminal whole, pieces;
+    terminalInit(&whole,6,20);
+    terminalInit(&pieces,6,20);
+    terminalFeed(&whole,longRows,length);
+    terminalFeed(&whole,longRows,length);
+    assert(whole.misses > 64);
+    for (int i=0; i<2; i++) for (size_t at=0; at<length; at++) terminalFeed(&pieces,longRows+at,1);
+    sameScreen(&whole,&pieces);
+    while (used+16 < sizeof block) used += snprintf(block+used,sizeof block-used,"short %zu\r\n",used);
+    terminalFeed(&whole,block,used);
+    assert(!whole.misses);
+    for (size_t at=0; at<used; at++) terminalFeed(&pieces,block+at,1);
+    sameScreen(&whole,&pieces);
+    terminalFree(&whole);
+    terminalFree(&pieces);
+}
+
+static void feedText(Terminal *t, const char *text) { terminalFeed(t,text,strlen(text)); }
+
+// An accent, or the second half of an emoji, that arrives in the next read.
+static void accentInNextRead(void) {
+    static const struct { const char *first, *second; int row, col; uint32_t base, mark; } cases[] = {
+        {"abce", "\314\201", 0, 3, 'e', 0x301},                      // Right edge.
+        {"abe", "\314\201", 0, 2, 'e', 0x301},                       // Before the edge.
+        {"ab\346\227\245", "\314\201", 0, 2, 0x65e5, 0x301},         // Wide letter at the edge.
+        {"\33[?7labce", "\314\201", 0, 3, 'e', 0x301},               // Without line wrap.
+        {"\33#6ae", "\314\201", 0, 1, 'e', 0x301},                   // Double-width line.
+        {"abcde", "\314\201", 1, 0, 'e', 0x301},                     // First letter after the wrap.
+        {"abc\342\230\200", "\357\270\217", 0, 3, 0x2600, 0xfe0f},   // Emoji form of a sign.
+    };
+    for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
+        Terminal t;
+        terminalInit(&t,3,4);
+        feedText(&t,cases[i].first);
+        feedText(&t,cases[i].second);
+        VTermScreenCell cell = terminalCell(&t,cases[i].row,cases[i].col);
+        assert(cell.chars[0] == cases[i].base && cell.chars[1] == cases[i].mark && !cell.chars[2]);
+        terminalFree(&t);
+    }
+    // A cursor that has moved away takes no accent along.
+    Terminal t;
+    terminalInit(&t,3,4);
+    feedText(&t,"abce\r");
+    feedText(&t,"\314\201");
+    assert(terminalCell(&t,0,3).chars[0] == 'e' && !terminalCell(&t,0,3).chars[1]);
+    terminalFree(&t);
+}
+
+// "tput sgr0" selects US-ASCII. Text after it must still take the fast paths.
+static void plainSetStaysFast(void) {
+    Terminal t;
+    terminalInit(&t,4,20);
+    feedText(&t,"\33(B\33[m");
+    assert(vterm_utf8_ready(&t.state->encoding[0]));
+    static char rows[8192];
+    size_t length = 0;
+    while (length+16 < sizeof rows) length += snprintf(rows+length,sizeof rows-length,"row %zu\r\n",length);
+    feedText(&t,"\n\n\n\r");
+    terminalFeed(&t,rows,length);
+    assert(t.history && terminalHistoryLine(&t,-t.history/2)->encoded); // Rows went to history as one batch.
+    // Line drawing still switches on and off, in any order with UTF-8 letters.
+    feedText(&t,"\33[H\33[2J\33(0q\303\251q\33(Bq\303\251\33)B\33)0\16x\17x");
+    static const uint32_t want[] = {0x2500,0xe9,0x2500,'q',0xe9,0x2502,'x'};
+    for (int i=0; i<7; i++) assert(terminalCell(&t,0,i).chars[0] == want[i]);
+    // Half a letter before the switch does not swallow the text after it.
+    feedText(&t,"\33[2;1H\303\33(Bok");
+    assert(terminalCell(&t,1,0).chars[0] == 0xfffd && terminalCell(&t,1,1).chars[0] == 'o');
+    terminalFree(&t);
+}
+
 int main(void) {
+    accentInNextRead();
+    plainSetStaysFast();
+    randomStreams();
+    scanPause();
     insertWide();
     mixedRuns();
     doubleWidthInOneColumn();

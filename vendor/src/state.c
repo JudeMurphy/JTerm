@@ -322,9 +322,15 @@ static int on_text(const char bytes[], size_t len, void *user)
   }
 #endif
 
+  // Another character set, such as line drawing, applies again to the ASCII after a UTF-8 character.
+  size_t span = len;
+  if(encoding == &state->encoding_utf8 && gl != encoding && (bytes[0] & 0x80))
+    for(span = 1; span < len && (bytes[span] & 0x80); span++)
+      ;
+
   (*encoding->enc->decode)(encoding->enc, encoding->data,
       codepoints, &npoints, state->gsingle_set ? 1 : maxpoints,
-      bytes, &eaten, len);
+      bytes, &eaten, span);
 
   /* There's a chance an encoding (e.g. UTF-8) hasn't found enough bytes yet
    * for even a single codepoint
@@ -348,8 +354,11 @@ static int on_text(const char bytes[], size_t len, void *user)
   /* This is a combining char. that needs to be merged with the previous
    * glyph output */
   if(vterm_unicode_is_combining(codepoints[i])) {
-    /* See if the cursor has moved since */
-    if(state->pos.row == state->combine_pos.row && state->pos.col == state->combine_pos.col + state->combine_width) {
+    /* See if the cursor has moved since. A glyph at the right edge leaves it in place. */
+    int next = state->combine_pos.col + state->combine_width;
+    if(next >= THISROWWIDTH(state))
+      next = state->combine_pos.col;
+    if(state->pos.row == state->combine_pos.row && state->pos.col == next) {
 #ifdef DEBUG_GLYPH_COMBINE
       int printpos;
       printf("DEBUG: COMBINING SPLIT GLYPH of chars {");
@@ -714,7 +723,10 @@ static int on_escape(const char *bytes, size_t len, void *user)
 
     {
       int setnum = bytes[0] - 0x28;
-      VTermEncoding *newenc = vterm_lookup_encoding(ENC_SINGLE_94, bytes[1]);
+      // US-ASCII is part of UTF-8. Keeping one decoder keeps the fast text path after "tput sgr0".
+      VTermEncoding *newenc = bytes[1] == 'B' && state->vt->mode.utf8
+        ? state->encoding_utf8.enc
+        : vterm_lookup_encoding(ENC_SINGLE_94, bytes[1]);
 
       if(newenc) {
         state->encoding[setnum].enc = newenc;
