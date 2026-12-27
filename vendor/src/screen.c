@@ -41,8 +41,18 @@ typedef struct
   ScreenPen pen;
 } ScreenCell;
 
+typedef struct {
+  ScreenPen blank;
+  int used;
+  int valid;
+} RowTail;
+
 struct VTermScreen
 {
+  // Physical row index follows order[] through full-width scrolls.
+  // When valid, cells from used onward are blank with this pen.
+  // shortcut: rows beyond 128 use full erase. Expand only for measured tall-screen workloads.
+  RowTail tail[128];
   VTerm *vt;
   VTermState *state;
 
@@ -76,6 +86,13 @@ struct VTermScreen
 
   ScreenPen pen;
 };
+
+static void touch_row(VTermScreen *s, int row, int end)
+{
+  int i = s->order[row];
+  if(i < 128 && end > s->tail[i].used)
+    s->tail[i].used = end;
+}
 
 static inline void clearcell(const VTermScreen *screen, ScreenCell *cell)
 {
@@ -210,6 +227,7 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
     .end_col   = pos.col+info->width,
   };
 
+  touch_row(screen, pos.row, pos.col + (info->width > 0 ? info->width : 1));
   cell->pen.protected_cell = info->protected_cell;
   cell->pen.dwl            = info->dwl;
   cell->pen.dhl            = info->dhl;
@@ -250,6 +268,7 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
     cell[i].chars[1] = 0;
     cell[i].pen = pen;
   }
+  touch_row(screen, p.row, p.col+n);
   damagerect(screen, (VTermRect){p.row, p.row+1, p.col, p.col+n});
   return n;
 }
@@ -289,6 +308,7 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
   #undef COLUMNS
   if(!n)
     return 0;
+  touch_row(screen, p.row, col);
   damagerect(screen, (VTermRect){p.row, p.row+1, p.col, col});
   if(n == count) {
     state->combine_chars[0] = points[n-1];
@@ -348,6 +368,7 @@ static int moverect_internal(VTermRect dest, VTermRect src, void *user)
     return 1;
   }
 #endif
+  memset(screen->tail, 0, sizeof screen->tail);
   int cols = src.end_col - src.start_col;
   int downward = src.start_row - dest.start_row;
 
@@ -404,6 +425,20 @@ static int erase_internal(VTermRect rect, int selective, void *user)
       .fg = screen->pen.fg, .bg = screen->pen.bg,
       .dwl = info->doublewidth, .dhl = info->doubleheight,
     };
+    int index = screen->order[row];
+    if(index < 128) {
+      RowTail *tail = &screen->tail[index];
+      if(selective || end != screen->cols) {
+        tail->valid = 0;
+      } else {
+        if(tail->valid && !memcmp(&tail->blank, &blank, sizeof blank)) {
+          if (end > tail->used) end = tail->used;
+        }
+        tail->valid = 1;
+        tail->blank = blank;
+        tail->used = rect.start_col;
+      }
+    }
     for(int col = rect.start_col; col < end; col++, cell++) {
 
       if(selective && cell->pen.protected_cell)
@@ -585,6 +620,7 @@ static int settermprop(VTermProp prop, VTermValue *val, void *user)
     if(val->boolean && !screen->buffers[BUFIDX_ALTSCREEN])
       return 0;
 
+  memset(screen->tail, 0, sizeof screen->tail);
     screen->buffer = val->boolean ? screen->buffers[BUFIDX_ALTSCREEN] : screen->buffers[BUFIDX_PRIMARY];
     screen->order = screen->orders[val->boolean ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
     /* only send a damage event on disable; because during enable there's an
@@ -874,6 +910,7 @@ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *us
 {
   VTermScreen *screen = user;
 
+  memset(screen->tail, 0, sizeof screen->tail);
   int altscreen_active = (screen->buffers[BUFIDX_ALTSCREEN] && screen->buffer == screen->buffers[BUFIDX_ALTSCREEN]);
 
   int old_rows = screen->rows;
@@ -951,6 +988,7 @@ static int setlineinfo(int row, const VTermLineInfo *newinfo, const VTermLineInf
 
   if(newinfo->doublewidth != oldinfo->doublewidth ||
      newinfo->doubleheight != oldinfo->doubleheight) {
+    if(screen->order[row] < 128) screen->tail[screen->order[row]].valid = 0;
     for(int col = 0; col < screen->cols; col++) {
       ScreenCell *cell = getcell(screen, row, col);
       cell->pen.dwl = newinfo->doublewidth;
@@ -1010,6 +1048,7 @@ static VTermScreen *screen_new(VTerm *vt)
 
   vterm_get_size(vt, &rows, &cols);
 
+  memset(screen->tail, 0, sizeof screen->tail);
   screen->vt = vt;
   screen->state = state;
 
@@ -1357,6 +1396,7 @@ void vterm_screen_set_default_colors(VTermScreen *screen, const VTermColor *defa
                         | VTERM_COLOR_DEFAULT_BG;
   }
 
+  memset(screen->tail, 0, sizeof screen->tail);
   reset_default_colours(screen, screen->buffers[0]);
   if(screen->buffers[1])
     reset_default_colours(screen, screen->buffers[1]);

@@ -303,6 +303,7 @@ extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
 static bool cellCandidate(Line *line, uint32_t fragment, uint32_t unicode) {
+    if (line->widePacked) return true; // Probe only after terminalRow decodes this row.
     if (line->packed) return !unicode && search_row(line->cells,line->cols,fragment,0,NULL,0);
     if (unicode>128) {
         for (int i=0; i<line->cols; i++) {

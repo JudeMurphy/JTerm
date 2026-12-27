@@ -1,0 +1,25 @@
+@export("vt49_erase")
+pub fn pilot_erase(mut cells: [u8], pen: [u8]) -> u64 {
+    if pen.len != 12u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i + 36u64 <= cells.len {
+        cells[i+0u64] = 0u8
+        cells[i+1u64] = 0u8
+        cells[i+2u64] = 0u8
+        cells[i+3u64] = 0u8
+        cells[i+24u64] = pen[0u64]
+        cells[i+25u64] = pen[1u64]
+        cells[i+26u64] = pen[2u64]
+        cells[i+27u64] = pen[3u64]
+        cells[i+28u64] = pen[4u64]
+        cells[i+29u64] = pen[5u64]
+        cells[i+30u64] = pen[6u64]
+        cells[i+31u64] = pen[7u64]
+        cells[i+32u64] = pen[8u64]
+        cells[i+33u64] = pen[9u64]
+        cells[i+34u64] = pen[10u64]
+        cells[i+35u64] = pen[11u64]
+        i += 36u64
+    }
+    i
+}

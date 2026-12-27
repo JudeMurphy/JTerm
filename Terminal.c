@@ -37,7 +37,8 @@ struct ScrollRow {
     VTermScreenCell cells[ScrollCols];
 };
 
-enum RowFormat { RawCells, EncodedText, PackedCells };
+enum RowFormat { RawCells, EncodedText, PackedCells, WidePackedCells, WrappedText };
+enum { CellBytes = (VTERM_MAX_CHARS_PER_CELL+1)*sizeof(uint32_t) + 2*sizeof(VTermColor) };
 
 static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, enum RowFormat format) {
     if (!t->limit) { t->scrolled++; return 1; }
@@ -47,18 +48,22 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
     }
     Line *line = &t->lines[t->head];
     if (line->capacity < size) {
-        void *p = realloc(line->cells, size);
+        // Full-width text alternates with single-pen packed rows in the ring.
+        size_t capacity = size;
+        if (format == WrappedText && cols <= 512) capacity += CellBytes;
+        void *p = realloc(line->cells, capacity);
         if (!p) return 0;
         line->cells = p;
-        line->capacity = size;
+        line->capacity = capacity;
     }
     if (t->decoded == line) t->decoded = NULL;
     if (t->scrollRows) t->scrollRows[t->head % ScrollSlots].source = NULL;
     line->textCols = 0;
     line->missedSearch = 0;
     line->cols = cols;
-    line->encoded = format == EncodedText ? size : 0;
+    line->encoded = (format == EncodedText || format == WrappedText) ? size : 0;
     line->packed = format == PackedCells;
+    line->widePacked = format == WidePackedCells;
     line->reverse = reverse;
     memcpy(line->cells, cells, size);
     t->historyRevision++;
@@ -71,10 +76,8 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
 
 // Only compact the current libvterm layout. A different stride or a hidden
 // glyph falls back to the untouched row. The tail includes every pen byte.
-enum { CellBytes = (VTERM_MAX_CHARS_PER_CELL+1)*sizeof(uint32_t) + 2*sizeof(VTermColor) };
-
-static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, size_t capacity) {
-    size_t used = cols;
+static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, size_t capacity, size_t width) {
+    size_t used = cols * width;
     // Keep the template fixed for each run, including its unused character slots.
     for (uint32_t i=0; i<cols; ) {
         const unsigned char *start = cells + i*CellBytes;
@@ -83,8 +86,9 @@ static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, 
         do {
             uint32_t chars[2];
             memcpy(chars,cell,sizeof chars);
-            if (chars[0]>=128 || (chars[0] && chars[1])) return 0;
-            out[i++] = chars[0];
+            if (width == 1 && (chars[0]>=128 || (chars[0] && chars[1]))) return 0;
+            memcpy(out+i*width,cell,width);
+            i++;
             cell += CellBytes;
         } while (i<cols && !memcmp(start+sizeof i,cell+sizeof i,CellBytes-sizeof i));
         memcpy(out+used,&i,sizeof i);
@@ -98,25 +102,32 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
     Terminal *t = ctx;
     unsigned char packed[1024];
     if (t->limit && cols>0 && cols<=512 && size==cols*CellBytes) {
-        size_t n = packRow(cells,cols,packed,sizeof packed);
+        size_t n = packRow(cells,cols,packed,sizeof packed,1);
+        enum RowFormat format = PackedCells;
+        // Preserve the whole first code point, including wide-cell markers.
+        if (!n && cols <= 240) {
+            n = packRow(cells,cols,packed,sizeof packed,sizeof(uint32_t));
+            format = WidePackedCells;
+        }
         if (n && n<size) {
             if (t->unpackedSize<size) {
                 void *p = realloc(t->unpacked,size);
                 if (p) { t->unpacked=p; t->unpackedSize=size; }
             }
-            if (t->unpackedSize>=size) return saveLine(t,cols,packed,n,reverse,PackedCells);
+            if (t->unpackedSize>=size) return saveLine(t,cols,packed,n,reverse,format);
         }
     }
     return saveLine(t,cols,cells,size,reverse,RawCells);
 }
 
-static void unpackRow(const unsigned char *bytes, int cols, unsigned char *cell) {
-    const unsigned char *run = bytes+cols;
+static void unpackRow(const unsigned char *bytes, int cols, unsigned char *cell, size_t width) {
+    const unsigned char *run = bytes+cols*width;
     uint32_t i = 0, end;
     while (i<cols) {
         memcpy(&end,run,sizeof end);
         for (; i<end; i++) {
-            uint32_t ch = bytes[i];
+            uint32_t ch = 0;
+            memcpy(&ch,bytes+i*width,width);
             memcpy(cell,run,CellBytes);
             memcpy(cell,&ch,sizeof ch);
             cell += CellBytes;
@@ -127,9 +138,9 @@ static void unpackRow(const unsigned char *bytes, int cols, unsigned char *cell)
 
 // Replay only self-contained text and SGR rows, isolated from the live PTY and its callbacks.
 static const void *historyRow(Terminal *t, Line *line) {
-    if (line->packed) {
+    if (line->packed || line->widePacked) {
         if (t->decoded != line) {
-            unpackRow(line->cells,line->cols,t->unpacked);
+            unpackRow(line->cells,line->cols,t->unpacked,line->widePacked ? sizeof(uint32_t) : 1);
             t->decoded = line;
         }
         return t->unpacked;
@@ -288,7 +299,7 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wa
     int bottom = SCROLLREGION_BOTTOM(s);
     int rows = bottom - s->scrollregion_top;
     if (rows < 2 || rows > 512 || t->cols > 65535 || t->alternate ||
-        s->pos.row != bottom-1 || s->pos.col || s->at_phantom ||
+        s->pos.row != bottom-1 ||
         s->lineinfo[s->pos.row].doublewidth || s->lineinfo[s->pos.row].doubleheight ||
         (!s->scrollregion_top && bottom != t->rows) ||
         s->mode.leftrightmargin || s->mode.insert || s->mode.screen ||
@@ -299,6 +310,22 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wa
     struct VTermPen initial = {.fg=s->default_fg, .bg=s->default_bg};
     if (memcmp(&s->pen,&initial,sizeof initial)) return 0;
 
+    // A printable run that fills the screen can skip complete wrapped
+    // rows. Finish the current row and let libvterm scroll it out before
+    // appending the skipped history, keeping the final screen and REP state.
+    size_t width = t->cols;
+    if (width && (unsigned)s->pos.col < width && s->mode.autowrap && !s->scrollregion_top &&
+        length >= width*(rows+2) && ascii_run(data,length) == length) {
+        size_t first = s->at_phantom ? 0 : width-s->pos.col;
+        // A partial final row also scrolls once. Replay exactly rows wraps.
+        size_t skipped = ((length-first-1)/width-(rows-1))*width;
+        if (first) vterm_input_write(t->vt,data,first);
+        vterm_input_write(t->vt,data+first+skipped,length-first-skipped);
+        for (size_t i=first; i<first+skipped; i+=width)
+            saveLine(t,t->cols,data+i,width,false,WrappedText);
+        return length;
+    }
+    if (s->pos.col || s->at_phantom) return 0;
     size_t offsets[1025];
     int count = (int)scan_rows(data,length,t->cols,rows,&offsets);
     *wasted = count <= rows;

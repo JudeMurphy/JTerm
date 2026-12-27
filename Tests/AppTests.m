@@ -89,7 +89,8 @@ static void checkUnicodeFilter(void) {
             terminalFeed(&expanded,joined,length);
             Line *line = terminalHistoryLine(&expanded,-1);
             assert(line && !line->encoded && cellCandidate(line,0,probe));
-            const uint32_t *glyph = vterm_row_chars(line->cells,1);
+            int cols;
+            const uint32_t *glyph = vterm_row_chars(terminalRow(&expanded,-1,&cols),1);
             assert(glyph && glyph[0]==c && glyph[1]==0xfe0f);
         }
         NSString *folded = [s stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];

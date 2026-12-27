@@ -1,0 +1,7 @@
+Package {
+ name: "vt49"
+ src: "."
+ deps: [Dep { name: "vt" }]
+ caps: []
+ ffi: Ffi { symbols: ["vt49_*"] }
+}

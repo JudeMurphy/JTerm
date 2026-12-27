@@ -81,6 +81,31 @@ For live output, cancellation and jobs that wait for others, the same program ta
 
 For a single command, start it directly, that is faster. There is a [skill](.agents/skills/jterm/SKILL.md) for Codex and Claude Code and an [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
 
+## Rust, C and Blood
+
+We kept the Rust and C engine. On 27 December 2026 we tested two changes against `28aa1af` on an Apple M3 Ultra running macOS 27.0.1 with rustc 1.100.0.
+
+**A. History and wrapping.** Packing non-English rows cut peak memory from 23.5 to 5.5 MiB on a 5.16 MiB log. Our engine replay took 10.2% less time on multibyte text. Skipping complete wraps on long lines cut median time for one JSON session by 16.2%.
+
+**B. Erasing rows.** We tracked which cells at the end of a row were already blank. These are median session times in milliseconds with A, then A+B, from 300 pairs per cell. We timed the request through the last session receiving its output, before drawing.
+
+|Recording|1 session|8 sessions|30 sessions|
+|---|---:|---:|---:|
+|less|0.361 → 0.298|5.54 → 5.13|31.26 → 30.33|
+|vim|0.407 → 0.370|6.59 → 6.36|39.61 → 40.11|
+|top|0.017 → 0.018|0.067 → 0.067|0.208 → 0.207|
+|git log --color|0.037 → 0.035|0.207 → 0.201|0.802 → 0.784|
+
+We found no clear gain for top or for vim at 30 sessions. At 30, vim’s p95 rose 5.5%, with a 95% interval from −2.6% to +11.4%. For A, the Cargo log p95 at 30 sessions rose 22% in 30 pairs (0.59 → 0.72 ms). A separate 600-pair wrap test went from 1.96 to 1.80 ms. That result remains open.
+
+**Engine only.** At 4 KiB per chunk, B raised throughput from 331 to 517 MB/s for less, 432 to 563 for vim, 673 to 715 for top and 500 to 547 for Git. These figures exclude the terminal connection and display.
+
+**Blood v0.0.25.** Blood’s VT engine produced different screen or history state in 15 of 18 cases, so we excluded those timings. With the same picture on a text interface at 4 KiB, JTerm measured about 262 MB/s and Blood 522 MB/s. JTerm resized faster on five of six inputs, though the retained histories differed. Using Blood only to erase JTerm cells was 3–13% slower on five recordings. Its pre-alpha static library requires Apple silicon and macOS 15 or later.
+
+No startup change beat 5%. Metal and macOS integration stayed unchanged. We built for Intel but ran only on Apple silicon. We measured neither a visible window nor a physical keyboard.
+
+Run `python3 bench/run.py` from a full clone with Python 3.11+, Xcode tools and Rust. It generates fresh inputs, including sample text for less and vim and synthetic substitutes for process lists and Git output. For Blood, add `--blood KIT SOURCE` with the [macos-arm64 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [tagged source](https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25). Both hashes are checked before building in a temporary folder.
+
 ## Install
 
 You need Xcode or its Command Line Tools, and rustup.

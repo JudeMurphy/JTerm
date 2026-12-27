@@ -5,7 +5,7 @@ enum { HistoryLimit = 4096, Background = 0x11151C, Foreground = 0xDFE6F1 };
 typedef struct {
     int cols;
     bool reverse;
-    bool packed;
+    bool packed, widePacked;
     unsigned short encoded;
     size_t capacity;
     void *cells;

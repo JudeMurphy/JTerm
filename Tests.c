@@ -66,6 +66,29 @@ static int countMove(VTermRect dest, VTermRect src, void *user) {
     return 1;
 }
 
+static void wrappedHistory(void) {
+    Terminal original;
+    char data[4096];
+    for (int i=0; i<sizeof data; i++) data[i]=' '+(i*17)%95;
+    terminalInit(&t,8,80);
+    terminalInit(&original,8,80);
+    // Alternate partial tails and exact boundaries. Repeated text alone
+    // would hide a misplaced history row after the final partial wrap.
+    for (int i=0; i<6; i++) {
+        size_t n = i%2 ? 3904 : sizeof data;
+        terminalFeed(&t,data,n);
+        vterm_input_write(original.vt,data,n);
+        sameScreen(&t,&original);
+    }
+    FEED("\033[2b");
+    vterm_input_write(original.vt,"\033[2b",4);
+    terminalResize(&t,12,60);
+    terminalResize(&original,12,60);
+    sameScreen(&t,&original);
+    terminalFree(&original);
+    terminalFree(&t);
+}
+
 static void regionBatch(void) {
     Terminal original;
     terminalInit(&t,8,80);
@@ -194,6 +217,7 @@ static void compactHistory(void) {
         assert(!memcmp(&x.attrs,&cells[c].attrs,sizeof x.attrs));
         assert(vterm_color_is_equal(&x.fg,&cells[c].fg) && vterm_color_is_equal(&x.bg,&cells[c].bg));
     }
+    assert(terminalHistoryLine(&t,-1)->widePacked);
     assert(terminalCell(&t,-1,0).width==2 && terminalCell(&t,-1,2).chars[1]==0x301);
     FEED("wrap\r\n");
     assert(terminalCell(&t,-1,0).attrs.conceal);
@@ -619,7 +643,23 @@ static void plainSetStaysFast(void) {
     terminalFree(&t);
 }
 
+static void erasedTail(void) {
+    terminalInit(&t, 3, 20);
+    FEED("\033[41m\033[2K\033[15Gxy\033[2K");
+    assert(!terminalCell(&t, 0, 14).chars[0]);
+    VTermScreenCell red = terminalCell(&t, 0, 19);
+    FEED("\033[44m\033[2K");
+    VTermScreenCell blue = terminalCell(&t, 0, 19);
+    assert(!vterm_color_is_equal(&red.bg, &blue.bg));
+    FEED("\033[1;18H\033[1\"qZ\033[0\"q\033[?2K");
+    assert(terminalCell(&t, 0, 17).chars[0] == 'Z');
+    FEED("\033[2K");
+    assert(!terminalCell(&t, 0, 17).chars[0]);
+    terminalFree(&t);
+}
+
 int main(void) {
+    erasedTail();
     emptyArgument();
     resetPen();
     rowsMove();
@@ -643,6 +683,7 @@ int main(void) {
     prefixTest();
     regionBatch();
     wrappedRun();
+    wrappedHistory();
     batchTests();
     terminalInit(&t, 38, 120);
     char block[80 * 256];
