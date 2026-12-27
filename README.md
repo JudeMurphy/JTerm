@@ -63,8 +63,8 @@ jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
 
 - **Side by side, read in order:** the jobs run at the same time and each result appears in the order you wrote it.
 - **No lost failures:** every job shows its exit status, the last line names the failed ones, and the call returns the first failure. `a & b & wait` returns 0.
-- **Short replies:** long output keeps its start and end. All of it is saved to a private file named in the reply. Use `--limit` for less, never `| head`: that stops unfinished jobs and hides failures.
-- **Fits the Mac:** the number of jobs at once follows the free cores.
+- **Short replies:** long output keeps its start and end. All of it is saved to a private file named in the reply. Use `--tail 5` for only the last lines of jobs that succeed, never `| head`: that stops unfinished jobs and hides failures.
+- **Fits the Mac:** the number of jobs at once follows the free cores, and a busy Mac still runs several.
 - **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
 
 For live output, cancellation and jobs that wait for others, the same program takes [JSON lines](Tools/Jobs/README.md#session-contract). Build it alone with `make jobs`.

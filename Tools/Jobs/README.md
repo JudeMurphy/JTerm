@@ -5,8 +5,8 @@
 ## Several commands in one call
 
 ```text
-jterm-jobs run [--jobs N] [--limit BYTES] COMMAND [ARG ...] ::: COMMAND [ARG ...] ...
-jterm-jobs sh [--jobs N] [--limit BYTES] 'SHELL LINE' 'SHELL LINE' ...
+jterm-jobs run [--jobs N] [--limit BYTES] [--tail LINES] COMMAND [ARG ...] ::: COMMAND [ARG ...] ...
+jterm-jobs sh [--jobs N] [--limit BYTES] [--tail LINES] 'SHELL LINE' 'SHELL LINE' ...
 ```
 
 ```console
@@ -20,11 +20,12 @@ ls: /nope: No such file or directory
 ```
 
 - `run` starts programs directly and finds them through `PATH`. There is no shell, so pipes and `&&` need `sh`. An argument that is exactly `:::` cannot be passed.
-- `sh` runs each argument as one shell line, with `~/.local/bin/jbash` when it is installed and `/bin/bash` otherwise.
+- `sh` runs each argument as one shell line, with `~/.local/bin/jbash` when it is installed and `/bin/bash` otherwise. A line sees exported variables, not functions or plain variables of the calling shell. In double quotes the calling shell fills them in: `L=/path/lease.py; jterm-jobs sh "python3 '$L' make test"`.
 - All jobs run, also after a failure. Results print in the given order as soon as their turn comes. stdout and stderr of a job are joined in the order they were written.
 - The exit status is that of the first failed job in the given order, 0 when all succeed. A signal counts as 128 plus its number, a missing program as 127, another start failure as 126. A usage error is 2.
-- Without `--jobs`, the width is the number of cores minus the current load, at least 2 and at most 32. Give a small number to jobs that use several cores themselves.
+- Without `--jobs`, the width is the number of cores minus the current load, at most 32. A busy Mac still runs a quarter of its cores at once, never fewer than 4, because jobs often only wait. Give a small number to jobs that use several cores themselves.
 - `--limit` is the output for the whole call, 24,000 bytes by default and at least 1,000 per job. A job over its share shows its start and end, and the reply names a private file (0600) below `TMPDIR` with all of it. The file stays until you or macOS remove it. `--limit 0` shows everything and saves nothing.
+- `--tail N` shows the last N lines of a job that succeeds and saves the rest the same way. A failed job keeps its usual report. `--tail 0` leaves only the heading and the file.
 - Do not pipe the call into `head`. When `head` closes the pipe, unfinished jobs are stopped, and the shell reports the status of `head`, usually 0. Use a small `--limit`.
 - Stdin is `/dev/null`. A job ends when its output closes, so a server left in the background keeps the call open. INT, HUP or TERM ends the jobs of the call.
 
