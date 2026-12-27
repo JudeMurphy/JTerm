@@ -91,13 +91,18 @@ impl Queue {
         Ok(queue)
     }
 
-    pub fn watch(&self, fd: RawFd, id: u32, stream: usize) -> io::Result<()> {
-        self.register(
-            fd,
-            libc::EVFILT_READ,
-            libc::EV_ADD,
-            (id as usize) * 2 + stream,
-        )
+    pub fn watch(&self, out: RawFd, err: Option<RawFd>, id: u32) -> io::Result<()> {
+        let token = id as usize * 2;
+        let events = [
+            Self::change(out, libc::EVFILT_READ, libc::EV_ADD, token),
+            Self::change(
+                err.unwrap_or(out),
+                libc::EVFILT_READ,
+                libc::EV_ADD,
+                token + 1,
+            ),
+        ];
+        self.submit(&events[..1 + usize::from(err.is_some())])
     }
 
     pub fn stop_input(&mut self) -> io::Result<()> {
@@ -109,16 +114,32 @@ impl Queue {
     }
 
     fn register(&self, ident: i32, filter: i16, flags: u16, token: usize) -> io::Result<()> {
-        let ev = libc::kevent {
+        self.submit(&[Self::change(ident, filter, flags, token)])
+    }
+
+    fn change(ident: i32, filter: i16, flags: u16, token: usize) -> libc::kevent {
+        libc::kevent {
             ident: ident as usize,
             filter,
             flags,
             fflags: 0,
             data: 0,
             udata: token as *mut _,
-        };
-        // SAFETY: One change and no output events. udata is an opaque integer token.
-        if unsafe { libc::kevent(self.fd.as_raw_fd(), &ev, 1, ptr::null_mut(), 0, ptr::null()) } < 0
+        }
+    }
+
+    fn submit(&self, changes: &[libc::kevent]) -> io::Result<()> {
+        // SAFETY: One or two live changes, no output. udata holds only integer tokens.
+        if unsafe {
+            libc::kevent(
+                self.fd.as_raw_fd(),
+                changes.as_ptr(),
+                changes.len() as i32,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        } < 0
         {
             return Err(io::Error::last_os_error());
         }

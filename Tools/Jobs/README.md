@@ -32,8 +32,10 @@ ls: /nope: No such file or directory
 ## JSON session
 
 ```text
-.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]
+.build/jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--no-jcore | --jcore /absolute/libjcore.dylib]
 ```
+
+For a JSON session that only launches programs, use `jterm-jobs --jobs 4 --no-jcore` to skip library discovery and loading. The runner reports `ready.jcore` as false and rejects `read` requests. Omit `--no-jcore` for in-process reads. Combining it with `--jcore` is an error.
 
 ## Session contract
 

@@ -91,6 +91,8 @@ Check `ready.jobs` for actual capacity. Send one JSON object per line, up to 64 
 
 Drain stdout and stderr while sending requests. Closing stdin drains accepted work. Send `{"op":"cancel","id":3}` to cancel one pending job or kill its running group. A full event pipe delays cancellation. If the reader cannot resume, close the event pipe or send SIGTERM to the runner and wait for exit. Verify unfinished work before retrying. The [reliability tests](../Tools/Jobs/tests/session.rs) cover a stalled reader, interleaved streams, cancellation, malformed requests and 100 queued tasks.
 
+For a JSON session that only launches programs, use `jterm-jobs --jobs 4 --no-jcore` to skip library discovery and loading. The runner reports `ready.jcore` as false and rejects `read` requests. Omit `--no-jcore` for in-process reads. Combining it with `--jcore` is an error.
+
 For [repeated reads](#background-job-throughput), `jterm-jobs` automatically discovers the [trusted JCore installation](../Tools/Jobs/README.md#in-process-reads) at `~/.local/lib/libjcore.dylib`. When `ready.jcore` is true, send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
 
 One runner serves one approved project and permission boundary. Validate every operation before submission. A `run` request can execute arbitrary programs with the caller's access. See the [protocol and limits](../Tools/Jobs/README.md) for scheduling, cancellation and log retention. To opt out, close the session and stop invoking the runner.

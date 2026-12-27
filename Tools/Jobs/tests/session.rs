@@ -492,6 +492,26 @@ fn input_limits_and_recovery() {
 }
 
 #[test]
+fn process_only_session_skips_reads_and_keeps_exit_codes() {
+    let mut c = Client::open(&["--no-jcore", "--jobs", "4"]);
+    assert_eq!(c.ready["jcore"], false);
+    c.send(json!({"op":"read","id":1,"reads":[["head","Cargo.toml"]]}));
+    assert_eq!(c.event()["error"], "JCore disabled");
+    c.send(json!({"op":"run","id":2,"argv":["/usr/bin/false"]}));
+    assert_eq!(c.done(2)["status"], 1);
+    c.finish();
+    for args in [
+        &["--no-jcore", "--no-jcore"][..],
+        &["--no-jcore", "--jcore", "/missing"],
+        &["--jcore", "/missing", "--no-jcore"],
+    ] {
+        let out = binary().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.starts_with(b"jterm-jobs: usage:"));
+    }
+}
+
+#[test]
 fn a_named_library_must_be_absolute_and_never_falls_back() {
     for (path, message) in [
         ("libjcore.dylib", "absolute library path"),

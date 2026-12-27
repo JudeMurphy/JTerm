@@ -39,7 +39,7 @@ static FIND: extern "C" fn() = {
 
 const FRAME: usize = 64 * 1024;
 const STREAMS: [&str; 2] = ["stdout", "stderr"];
-const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--jcore /absolute/libjcore.dylib]";
+const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--no-jcore | --jcore /absolute/libjcore.dylib]";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
@@ -146,11 +146,11 @@ impl Job {
             canceled: false,
             reaped: false,
         };
-        for (i, pipe) in job.pipes.iter().enumerate() {
-            if let Some(pipe) = pipe {
-                queue.watch(pipe.as_raw_fd(), id, i)?;
-            }
-        }
+        queue.watch(
+            job.pipes[0].as_ref().unwrap().as_raw_fd(),
+            job.pipes[1].as_ref().map(AsRawFd::as_raw_fd),
+            id,
+        )?;
         Ok(job)
     }
 
@@ -285,11 +285,19 @@ impl Config {
         let mut cli = env::args_os().skip(1);
         let bad = || io::Error::other(usage());
         let (mut jobs, mut logs, mut preview, mut lib) = (None, None, None, None);
+        let mut no_core = false;
         while let Some(key) = cli.next() {
             let key = key.into_string().map_err(|_| bad())?;
             if key == "--help" || key == "-h" {
                 println!("{}", usage());
                 std::process::exit(0)
+            }
+            if key == "--no-jcore" {
+                if no_core || lib.is_some() {
+                    return Err(bad());
+                }
+                no_core = true;
+                continue;
             }
             let value = cli
                 .next()
@@ -309,14 +317,18 @@ impl Config {
                 "--preview" if preview.is_none() => {
                     preview = Some(value.parse().map_err(|_| bad())?)
                 }
-                "--jcore" if lib.is_none() => lib = Some(value),
+                "--jcore" if !no_core && lib.is_none() => lib = Some(value),
                 _ => return Err(bad()),
             }
         }
         if preview.is_some() && logs.is_none() {
             return Err(bad());
         }
-        let core = Core::discover(lib.as_deref().map(Path::new))?;
+        let core = if no_core {
+            None
+        } else {
+            Core::discover(lib.as_deref().map(Path::new))?
+        };
         let capacity = jobs.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(32))
         });

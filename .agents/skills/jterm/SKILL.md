@@ -55,6 +55,8 @@ L=/path/to/runner.py; jterm-jobs sh --tail 5 "python3 '$L' npm test" "cd api && 
 
 ## Track background jobs
 
+For a JSON session that only launches programs, use `jterm-jobs --jobs 4 --no-jcore` to skip library discovery and loading. The runner reports `ready.jcore` as false and rejects `read` requests. Omit `--no-jcore` for in-process reads. Combining it with `--jcore` is an error.
+
 Use [jterm-jobs](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#background-jobs) when the host can drain stdout and stderr while sending requests. The default `make` build includes both helpers. Run `.build/jterm-jobs --jobs 4` in the approved project. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Flush one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
 
 ```jsonl
