@@ -284,6 +284,8 @@ For queries beginning with a symbol such as `❌`, Rust can rule out a row if it
 
 Rust copies printable spans directly to UTF-16 and skips validated style codes when reading saved text. It can preserve a single combining accent after an ASCII base, as in decomposed file names. Rows that may conceal text or require complex glyph handling go through libvterm.
 
+Text after a full reset of its style, as `tput sgr0` sends it with a character set change, takes the same fast path as plain text. In the engine alone a sample of plain text went from 12.2 to 0.62 ms and a sample of code from 20 to 6.6 ms. This was not measured in a window.
+
 A wide terminal can contain thousands of short lines. JTerm estimates their combined size from the saved bytes before allocating padded row copies. It checks the actual text length before retaining it.
 
 Each pane can reuse an immutable copy of its last multi-row selection or visible screen. A different range, new input, a reset, a resize or a change to scrollback forces a fresh read. The saved history prefix, full snapshot and partial range share a limit of 1,048,576 UTF-16 units per pane, in addition to the 1 KiB per-row limit. [Metal draws the visible grid in one call](#inside-jterm).
