@@ -2,6 +2,8 @@
 mod core;
 mod queue;
 mod run;
+#[cfg(target_arch = "aarch64")]
+mod start;
 use crate::{
     core::Core,
     queue::{Event, Queue},
@@ -22,6 +24,17 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
     time::Instant,
+};
+
+/// Runs before everything else in the program.
+#[cfg(target_arch = "aarch64")]
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static FIND: extern "C" fn() = {
+    extern "C" fn find() {
+        start::find_functions();
+    }
+    find
 };
 
 const FRAME: usize = 64 * 1024;

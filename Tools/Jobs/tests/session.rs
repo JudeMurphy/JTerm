@@ -832,3 +832,24 @@ fn closed_descriptors_and_a_reader_that_left_are_harmless() {
     let status = binary().arg("--unknown").stderr(gone()).status();
     assert_eq!(status.unwrap().code(), Some(2));
 }
+
+/// The loader needs about 50,000 instructions for each imported function, src/start.rs far fewer.
+#[test]
+#[cfg(target_arch = "aarch64")]
+fn starts_with_few_imports() {
+    let program = binary().get_program().to_owned();
+    let out = Command::new("/usr/bin/nm")
+        .args(["-arch", "arm64", "-u"])
+        .arg(program)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let known = "__DefaultRuneLocale ___stack_chk_guard ___stderrp __exit _dlopen _dlsym \
+                 _mprotect _write dyld_stub_binder __tlv_bootstrap";
+    let names = String::from_utf8(out.stdout).unwrap();
+    let new: Vec<_> = names
+        .split_whitespace()
+        .filter(|n| !known.split_whitespace().any(|k| k == *n))
+        .collect();
+    assert!(new.is_empty(), "add these to src/start.rs: {new:?}");
+}
