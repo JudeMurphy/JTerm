@@ -115,8 +115,15 @@ impl Capture {
         }
     }
 
-    /// Only the last lines. None when all of them fit or they are not at hand.
-    fn last(&mut self, count: usize, id: u32, dir: &mut Option<PathBuf>) -> Option<Vec<u8>> {
+    /// Only the last lines. None when nothing would be cut, the lines are not at hand or
+    /// exceed the limit, or the rest cannot be saved. The usual report shows more then.
+    fn last(
+        &mut self,
+        count: usize,
+        limit: usize,
+        id: u32,
+        dir: &mut Option<PathBuf>,
+    ) -> Option<Vec<u8>> {
         let kept = if self.file.is_some() {
             &self.tail
         } else {
@@ -129,12 +136,14 @@ impl Capture {
             let mut ends = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n');
             ends.nth(count - 1)?.0 + 1
         };
-        if start == 0 {
+        if start == 0 || (limit != 0 && kept.len() - start > limit) {
             return None;
         }
         let shown = kept[start..].to_vec();
-        if self.file.is_none() {
-            self.file = Some(save(id, &self.head, dir).map_err(|e| e.to_string()));
+        match &self.file {
+            Some(Err(_)) => return None,
+            Some(Ok(_)) => {}
+            None => self.file = Some(Ok(save(id, &self.head, dir).ok()?)),
         }
         let mut out = self.note(self.total - shown.len());
         out.extend(shown);
@@ -328,7 +337,7 @@ pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
             // A failed job keeps its usual report, the reason is rarely in the last lines.
             let last = tail
                 .filter(|_| code == 0)
-                .and_then(|n| text.last(n, id, &mut dir));
+                .and_then(|n| text.last(n, limit, id, &mut dir));
             finished.insert(
                 id as usize - 1,
                 Finished {

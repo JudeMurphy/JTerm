@@ -718,6 +718,33 @@ fn tail_shortens_only_jobs_that_succeed() {
 }
 
 #[test]
+fn tail_loses_nothing_when_the_rest_cannot_be_saved() {
+    let out = binary()
+        .env("TMPDIR", "/no/such/folder")
+        .args(["sh", "--tail", "1", "seq 3"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(lines(&text)[1..4], ["1", "2", "3"], "{text}");
+}
+
+#[test]
+fn tail_stays_within_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    for count in [1200, 1500, 1900] {
+        let line = format!("yes 12345678901234567890123456789 | head -n {count}");
+        let out = binary()
+            .env("TMPDIR", dir.path())
+            .args(["sh", "--tail", "950", &line])
+            .output()
+            .unwrap();
+        // The heading, the note and the last line come on top.
+        assert!(out.stdout.len() < 24_500, "{count}: {}", out.stdout.len());
+    }
+}
+
+#[test]
 fn run_uses_the_given_width() {
     // Each job fails if the other one is running at the same time.
     let dir = tempfile::tempdir().unwrap();
