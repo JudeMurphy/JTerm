@@ -36,6 +36,34 @@ static void decode_utf8(VTermEncoding *enc, void *data_,
 #endif
 
   for(; *pos < bytelen && *cpi < cplen; (*pos)++) {
+#ifndef M4TERM_REFERENCE
+    // Whole valid characters. All others go one byte at a time below.
+    while(!data->bytes_remaining) {
+      const unsigned char *b = (const unsigned char *)bytes + *pos;
+      size_t left = bytelen - *pos;
+      uint32_t point;
+      if(b[0] >= 0x20 && b[0] < 0x7f)
+        point = b[0], left = 1;
+      else if(b[0] >= 0xc2 && b[0] < 0xe0 && left > 1 && (b[1] & 0xc0) == 0x80)
+        point = (b[0] & 0x1f) << 6 | (b[1] & 0x3f), left = 2;
+      else if((b[0] & 0xf0) == 0xe0 && left > 2 && (b[1] & 0xc0) == 0x80 && (b[2] & 0xc0) == 0x80) {
+        point = (b[0] & 0x0f) << 12 | (b[1] & 0x3f) << 6 | (b[2] & 0x3f), left = 3;
+        if(point < 0x800 || (point >= 0xd800 && point < 0xe000) || point >= 0xfffe)
+          break;
+      }
+      else if((b[0] & 0xf8) == 0xf0 && left > 3 && (b[1] & 0xc0) == 0x80 && (b[2] & 0xc0) == 0x80 && (b[3] & 0xc0) == 0x80) {
+        point = (b[0] & 0x07) << 18 | (b[1] & 0x3f) << 12 | (b[2] & 0x3f) << 6 | (b[3] & 0x3f), left = 4;
+        if(point < 0x10000 || point > 0x10ffff)
+          break;
+      }
+      else
+        break;
+      cp[(*cpi)++] = point;
+      *pos += left;
+      if(*pos == bytelen || *cpi == cplen)
+        return;
+    }
+#endif
     unsigned char c = bytes[*pos];
 
 #ifdef DEBUG_PRINT_UTF8

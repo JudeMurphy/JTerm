@@ -219,6 +219,17 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   return 1;
 }
 
+// What the twelve attribute callbacks of a reset do, at once.
+int vterm_screen_resetpen(VTermState *state)
+{
+  VTermScreen *screen = state->vt->screen;
+  if(!screen || state->cbdata != screen)
+    return 0;
+  state->pen = (struct VTermPen){ .fg = state->default_fg, .bg = state->default_bg };
+  screen->pen = (ScreenPen){ .fg = state->default_fg, .bg = state->default_bg };
+  return 1;
+}
+
 // A single pen and damage rectangle for a run on one normal-width row.
 int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
 {

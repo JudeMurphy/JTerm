@@ -169,6 +169,10 @@ INTERNAL void vterm_state_newpen(VTermState *state)
 
 INTERNAL void vterm_state_resetpen(VTermState *state)
 {
+#ifndef M4TERM_REFERENCE
+  if(vterm_screen_resetpen(state))
+    return;
+#endif
   state->pen.bold = 0;      setpenattr_bool(state, VTERM_ATTR_BOLD, 0);
   state->pen.underline = 0; setpenattr_int (state, VTERM_ATTR_UNDERLINE, 0);
   state->pen.italic = 0;    setpenattr_bool(state, VTERM_ATTR_ITALIC, 0);

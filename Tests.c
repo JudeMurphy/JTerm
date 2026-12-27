@@ -432,13 +432,21 @@ static void randomStreams(void) {
         "\357\270\217", "\303", "\346\227", "\377", "\302\240", "\33[31m", "\33[0m", "\33[1;44m", "\33[m",
         "\r\n", "\r\n", "\r\n", "\n", "\r", "\b", "\t", "\33[K", "\33[2J", "\33[H", "\33[5;3H", "\33[3b", "\33[2@", "\33[2P",
         "\33[?7l", "\33[?7h", "\33[4h", "\33[4l", "\33#6", "\33#5", "\33[2;5r", "\33[r", "\33[?1049h", "\33[?1049l", "\33(0", "\33(B",
+        // Broken or rare UTF-8: too long, a surrogate, no character, too large, and the first and last of each length.
+        "\300\257", "\340\200\257", "\355\240\200", "\357\277\276", "\360\200\200\257", "\364\220\200\200", "\370\210\200\200\200",
+        "\302\200", "\337\277", "\340\240\200", "\357\277\275", "\360\220\200\200", "\364\217\277\277", "\320\226\321\217",
+        // CSI with empty, huge, nested, broken off, interrupted or too many arguments.
+        "\33[;3H", "\33[3;H", "\33[;;m", "\33[99999999999A", "\33[38;5;200m", "\33[38:2::1:2:3m", "\33[4:3m", "\33[1\r;2H",
+        "\33[3\33[2C", "\33[2\30", "\33[ q", "\33[1$", "\33[3;\177;1m", "\33[m\33[7m",
+        "\33[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;31m", "\33[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;31m",
+        "\33[1\"q", "\33[0\"q", "\33[?J", "\33M", "\33[L", "\33[2M", "\33[S", "\33[T", "\0337", "\0338",
     };
     static char stream[24576];
     for (unsigned round=0; round<60; round++) {
         seed = round;
         size_t length = 0;
         unsigned kinds = round%3 ? 24 : sizeof parts/sizeof *parts; // Mostly text, or everything.
-        while (length+64 < sizeof stream) {
+        while (length+1024 < sizeof stream) {
             const char *part = parts[pick(kinds)];
             for (unsigned n=1+pick(6); n--; ) { size_t size=strlen(part); memcpy(stream+length,part,size); length+=size; }
         }
@@ -494,6 +502,30 @@ static void rowsAre(Terminal *t, const char *letters) {
     }
 }
 
+// A reset clears every attribute and both colors, but not the protection of new cells.
+static void resetPen(void) {
+    Terminal t;
+    terminalInit(&t,2,4);
+    feedText(&t,"\33[1\"q\33[1;3;4;5;7;8;9;31;42;73;11mA\33[mB\33[2;1HC\33[?1J\33[?2J");
+    const VTermScreenCell a = terminalCell(&t,0,0), b = terminalCell(&t,0,1), c = terminalCell(&t,1,0);
+    assert(a.chars[0]=='A' && b.chars[0]=='B' && c.chars[0]=='C'); // Protected cells survive a selective erase.
+    assert(a.attrs.bold && a.attrs.italic && a.attrs.underline && a.attrs.reverse && a.attrs.strike && a.attrs.font==1);
+    assert(!b.attrs.bold && !b.attrs.italic && !b.attrs.underline && !b.attrs.blink && !b.attrs.reverse &&
+        !b.attrs.conceal && !b.attrs.strike && !b.attrs.font && !b.attrs.small && !b.attrs.baseline);
+    assert(VTERM_COLOR_IS_DEFAULT_FG(&b.fg) && VTERM_COLOR_IS_DEFAULT_BG(&b.bg) && !VTERM_COLOR_IS_DEFAULT_FG(&a.fg));
+    terminalFree(&t);
+}
+
+// An empty argument is not 0: only a 0 picks the first color of the palette.
+static void emptyArgument(void) {
+    Terminal t;
+    terminalInit(&t,1,4);
+    feedText(&t,"\33[38;5;mA\33[38;5;0mB\33[38;5;;1mC");
+    const VTermScreenCell a = terminalCell(&t,0,0), b = terminalCell(&t,0,1), c = terminalCell(&t,0,2);
+    assert(VTERM_COLOR_IS_DEFAULT_FG(&a.fg) && VTERM_COLOR_IS_INDEXED(&b.fg) && !b.fg.indexed.idx && c.attrs.bold);
+    terminalFree(&t);
+}
+
 // Scrolls over the full width move row numbers, not cells.
 static void rowsMove(void) {
     static const struct { const char *steps, *rows; } cases[] = {
@@ -517,6 +549,15 @@ static void rowsMove(void) {
         terminalResize(&t,6,5);
         for (int row=0; row<6; row++)
             assert(terminalCell(&t,row,0).chars[0] == (cases[i].rows[row]=='.' ? 0 : cases[i].rows[row]));
+        terminalFree(&t);
+    }
+    // The cells stay where they are, also in a region.
+    {
+        Terminal t;
+        terminalInit(&t,6,2);
+        const void *second = vterm_screen_row(t.screen,1);
+        feedText(&t,"\33[2;5r\33[2;1H\33M");
+        assert(vterm_screen_row(t.screen,2) == second);
         terminalFree(&t);
     }
     // With side margins only a part of each row moves.
@@ -579,6 +620,8 @@ static void plainSetStaysFast(void) {
 }
 
 int main(void) {
+    emptyArgument();
+    resetPen();
     rowsMove();
     accentInNextRead();
     plainSetStaysFast();
