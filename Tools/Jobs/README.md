@@ -1,5 +1,7 @@
 # JTerm background jobs
 
+JTerm runs programs with your file permissions and applies no filename filter. The read-only JUtils MCP server enforces its own private-path restrictions.
+
 `make` builds the app and both universal macOS helpers. `make jobs` builds the standalone runner alone. No app, installation or shell configuration is required. Use `run` or `sh` for a few commands in one call. Use the JSON session for live output, cancellation and dependencies. It reads JSON lines from stdin, emits JSON lines on stdout and sends fatal diagnostics to stderr.
 
 ## Several commands in one call
