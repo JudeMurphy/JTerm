@@ -123,7 +123,13 @@ Run `python3 bench/run.py` from a full clone with Python 3.11+, Xcode tools and 
 
 ## Install
 
-For agent work, use the [combined installer and verification guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md). The commands below build the windowed app.
+Follow the [combined setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) for agent work. Then verify that `jterm-exec` can launch a program and `jterm-jobs` can complete two JCore reads. This check runs without opening a window.
+
+```sh
+python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"
+```
+
+### Build the windowed app
 
 You need Xcode or its Command Line Tools, and rustup.
 
