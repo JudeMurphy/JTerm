@@ -9,7 +9,8 @@ static VTermColor rgb(uint32_t n) {
     return color;
 }
 
-uint32_t terminalRGB(Terminal *t, VTermColor color) {
+// Keep the default foreground and background checks inside the grid loop.
+__attribute__((always_inline)) uint32_t terminalRGB(Terminal *t, VTermColor color) {
     if (VTERM_COLOR_IS_DEFAULT_FG(&color)) return t->foreground;
     if (VTERM_COLOR_IS_DEFAULT_BG(&color)) return t->background;
     if (VTERM_COLOR_IS_INDEXED(&color))

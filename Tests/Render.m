@@ -2,6 +2,11 @@
 #import "Renderer.h"
 #import <Metal/Metal.h>
 
+static size_t visits;
+#define terminalCell(...) (visits++, terminalCell(__VA_ARGS__))
+#import "../Renderer.m"
+#undef terminalCell
+
 static id<CAMetalDrawable> last;
 @interface Screen : CAMetalLayer @end
 @implementation Screen
@@ -59,5 +64,24 @@ int main(void) { @autoreleasepool {
         assert(AT(w*5,h*2) == (0xFF000000|t.selection) && AT(w*6,h*2) == background);
         assert(AT(0,h*3) == (0xFF000000|t.cursor) && AT(2,h*4-1) == (0xFF000000|t.cursor) && AT(3,h*3) == background);
     }
+    terminalFree(&t);
     puts("17 drawn sizes passed");
+
+    // Three erased tails with different backgrounds, then a cursor inside a blank row.
+    terminalInit(&t,4,10);
+    const char *erase = "\033[2J\033[H\033[48;2;255;0;0m\033[K\033[0m"
+                        "\033[2;2H\033[48;2;0;0;255m\033[K\033[0m\033[4;5H\033[5 q";
+    terminalFeed(&t,erase,strlen(erase));
+    layer.drawableSize = CGSizeMake(w*10,h*4);
+    visits = 0;
+    [renderer draw:&t offset:0 selection:NSMakeRange(0,0) focused:YES];
+    uint32_t *frame = pixels(renderer);
+    assert(frame[w*10-1] == 0xFFFF0000);
+    assert(frame[w*10*h] == (0xFF000000|t.background));
+    assert(frame[w*10*(h+1)-1] == 0xFF0000FF);
+    assert(frame[w*10*h*3+4*w] == (0xFF000000|t.cursor));
+    assert(frame[w*10*h*3+5*w] == (0xFF000000|t.background));
+    terminalFree(&t);
+    if (visits > 14) return fprintf(stderr,"Revisited erased cells: %zu reads, expected at most 14\n",visits),1;
+    puts("Erased row colors, cursor and cell count passed");
 }}

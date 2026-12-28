@@ -546,6 +546,8 @@ typedef struct {
 } VTermScreenCallbacks;
 
 const void *vterm_screen_row(const VTermScreen *screen, int row);
+// First column of a uniformly erased suffix, or screen width if unknown.
+int vterm_screen_blank_start(const VTermScreen *screen, int row);
 const uint32_t *vterm_row_chars(const void *row, int col);
 void vterm_history_cell(const void *row, int col, int cols, bool reverse, VTermScreenCell *cell);
 VTermScreen *vterm_obtain_screen(VTerm *vt);

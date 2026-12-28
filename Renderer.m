@@ -196,7 +196,12 @@ NSString *cellString(VTermScreenCell cell) {
 retry:
     for (int r=0; r<t->rows; r++) {
         int row = r - offset;
-        for (int col=0; col<t->cols; col++) {
+        int end = t->cols;
+        if (!selection.length && !(focused && t->cursorVisible && row == cursor.row)) {
+            int blank = vterm_screen_blank_start(t->screen,row);
+            if (blank < end) end = blank+1;
+        }
+        for (int col=0; col<end; col++) {
             VTermScreenCell src = terminalCell(t,row,col);
             Cell *c = &cells[r*t->cols+col];
             if (src.chars[0] == UINT32_MAX && col) {
@@ -232,6 +237,12 @@ retry:
                 c->y = (slot / _across)*_height;
                 if (src.chars[0] >= 0x1F000 && src.chars[0] <= 0x1FAFF) c->style |= 16;
             }
+        }
+        // Reuse this frame's first erased cell, including its current background.
+        if (end < t->cols) {
+            Cell *line = cells + r*t->cols;
+            Cell blank = line[end-1];
+            for (int col=end; col<t->cols; col++) line[col] = blank;
         }
     }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];

@@ -18,6 +18,13 @@ static void sameScreen(Terminal *a, Terminal *b) {
     assert(a->history==b->history && a->scrolled==b->scrolled && a->alternate==b->alternate);
     for (int row=-a->history; row<a->rows; row++) for (int col=0; col<a->cols; col++) {
         VTermScreenCell x=terminalCell(a,row,col), y=terminalCell(b,row,col);
+        int blank = vterm_screen_blank_start(a->screen,row);
+        if (col >= blank) {
+            VTermScreenCell first = terminalCell(a,row,blank);
+            assert(!x.chars[0] && x.width == 1);
+            assert(!memcmp(&x.attrs,&first.attrs,sizeof x.attrs));
+            assert(vterm_color_is_equal(&x.fg,&first.fg) && vterm_color_is_equal(&x.bg,&first.bg));
+        }
         for (int j=0; j<VTERM_MAX_CHARS_PER_CELL; j++) {
             assert(x.chars[j]==y.chars[j]);
             if (!x.chars[j] || x.chars[j]==UINT32_MAX) break;
@@ -505,7 +512,11 @@ static void scanPause(void) {
     terminalInit(&pieces,6,20);
     terminalFeed(&whole,longRows,length);
     terminalFeed(&whole,longRows,length);
+#ifdef M4TERM_REFERENCE
+    assert(!whole.misses); // No scan or pause in the reference parser.
+#else
     assert(whole.misses > 64);
+#endif
     for (int i=0; i<2; i++) for (size_t at=0; at<length; at++) terminalFeed(&pieces,longRows+at,1);
     sameScreen(&whole,&pieces);
     while (used+16 < sizeof block) used += snprintf(block+used,sizeof block-used,"short %zu\r\n",used);
@@ -581,7 +592,11 @@ static void rowsMove(void) {
         terminalInit(&t,6,2);
         const void *second = vterm_screen_row(t.screen,1);
         feedText(&t,"\33[2;5r\33[2;1H\33M");
+#ifdef M4TERM_REFERENCE
+        assert(vterm_screen_row(t.screen,1) == second); // The reference copies the cells.
+#else
         assert(vterm_screen_row(t.screen,2) == second);
+#endif
         terminalFree(&t);
     }
     // With side margins only a part of each row moves.
@@ -632,7 +647,12 @@ static void plainSetStaysFast(void) {
     while (length+16 < sizeof rows) length += snprintf(rows+length,sizeof rows-length,"row %zu\r\n",length);
     feedText(&t,"\n\n\n\r");
     terminalFeed(&t,rows,length);
-    assert(t.history && terminalHistoryLine(&t,-t.history/2)->encoded); // Rows went to history as one batch.
+    assert(t.history);
+#ifdef M4TERM_REFERENCE
+    assert(!terminalHistoryLine(&t,-t.history/2)->encoded);
+#else
+    assert(terminalHistoryLine(&t,-t.history/2)->encoded); // Rows went to history as one batch.
+#endif
     // Line drawing still switches on and off, in any order with UTF-8 letters.
     feedText(&t,"\33[H\33[2J\33(0q\303\251q\33(Bq\303\251\33)B\33)0\16x\17x");
     static const uint32_t want[] = {0x2500,0xe9,0x2500,'q',0xe9,0x2502,'x'};
@@ -653,12 +673,14 @@ static void erasedTail(void) {
     assert(!vterm_color_is_equal(&red.bg, &blue.bg));
     FEED("\033[1;18H\033[1\"qZ\033[0\"q\033[?2K");
     assert(terminalCell(&t, 0, 17).chars[0] == 'Z');
+    assert(vterm_screen_blank_start(t.screen,0) == t.cols);
     FEED("\033[2K");
     assert(!terminalCell(&t, 0, 17).chars[0]);
+    assert(vterm_screen_blank_start(t.screen,0) == 0);
     terminalFree(&t);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     erasedTail();
     emptyArgument();
     resetPen();
@@ -685,6 +707,7 @@ int main(void) {
     wrappedRun();
     wrappedHistory();
     batchTests();
+    if (argc == 2 && !strcmp(argv[1],"--check")) return 0;
     terminalInit(&t, 38, 120);
     char block[80 * 256];
     memset(block,'a',sizeof block);

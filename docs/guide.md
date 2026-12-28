@@ -165,6 +165,38 @@ The [throughput comparison](images/compare.svg) pairs [JTerm’s current runs](.
 
 Each session measured 101 idle cursor replies. Each p95 value is the median of the available session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
+### Offscreen grid preparation
+
+On December 28, 2026, we compared `2fa8bac` with the updated renderer on an M3 Ultra running macOS 27.0.1. The renderer reuses the first erased cell for the rest of a uniformly blank row suffix. It reads every cell in a selected view, a row with a visible cursor or a row without a known suffix. Default color checks run inside the drawing loop.
+
+[Grid.m](../Benchmarks/Grid.m) uses the real renderer and Metal buffers. After four warm-up draws, the timer measures CPU grid preparation up to the request for a drawable. The layer returns no drawable. GPU presentation and display latency are outside the measurement. The [paired driver](../Benchmarks/grid.py) shuffles the order and launches fresh processes. It reports time to final exit in milliseconds, median peak RSS in MiB and the median of per-process mean wall and CPU microseconds per grid. The 10- and 30-process runs use `jterm-jobs`.
+
+| 164 × 48 grid, one process | Before, µs | After, µs | Pairs faster |
+|---|---:|---:|---:|
+| Short log lines | 35.20 | 10.89 | 31/31 |
+| Colored log lines | 40.69 | 15.68 | 31/31 |
+| Unicode | 35.68 | 8.23 | 31/31 |
+| Full rows | 38.24 | 32.39 | 31/31 |
+| Text selected | 35.17 | 27.12 | 31/31 |
+| Scrollback | 67.57 | 61.01 | 31/31 |
+| Empty grid | 33.58 | 3.61 | 31/31 |
+
+At 10 and 30 clients the short log case took 11.15 and 11.11 µs, down from 35.62 and 35.66 µs. Across all 21 cases, elapsed time including startup went from 194.46 to 146.04 ms at 10 clients and 412.34 to 330.31 ms at 30. At 30, median peak RSS was a tie at 33.50 and 33.55 MiB. The single-client run used more repetitions, so compare each group with its own baseline.
+
+To repeat from the repository root, use a temporary source archive for the old build. This keeps the benchmark and build flags the same. The commands require a Metal device and an installed `jterm-jobs` on PATH. They open no windows.
+
+```sh
+prior=$(mktemp -d)
+git archive -o "$prior/base.tar" 2fa8bac
+tar -xf "$prior/base.tar" -C "$prior"
+cp Benchmarks/Grid.m "$prior/Benchmarks/"
+make -j4 -C "$prior" -f "$PWD/Makefile" .build/render/grid
+make -j4 .build/render/grid
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --seed 2846
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 10 --rounds 11 --repeats 200 --seed 3946
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 30 --rounds 11 --repeats 200 --seed 5946
+```
+
 ### Agent launch costs
 
 The [Rust runner](../Benchmarks/agent.rs) timed the same commands through five launch routes. The system tools came from macOS 26.6.2 (25G83), including Zsh 5.9 and Bash 3.2.57 as `/bin/sh`. The [results](../Benchmarks/agent.csv) include all widths, latency, CPU time, utilization and peak RSS. Values here are completed commands per second. Higher is better.
@@ -412,7 +444,7 @@ When refreshing results, replace the headline, chart and tables together. Show o
 | Command | Coverage |
 | --- | --- |
 | `bash Tests/Build.sh` | Clean parallel build, signed app replacement and preservation of the existing bundle on packaging failure |
-| `make test` | Native scanner boundaries, wrapping, colors, UTF-8, alternate screen, history, resizing and benchmark calculations |
+| `make test` | Optimized and reference parsers, offscreen colors, cursor, erased cells, UTF-8, alternate screen, history, resizing and benchmark calculations |
 | `make test-agent` | Launcher arguments, binary streams, working directory, environment, closed input, signals, status, launch errors and 32 concurrent clients |
 | `make test-jobs` | Background queues, cancellation, stream ordering, binary logs, malformed requests, disconnects, dependencies and 100 queued tasks |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |

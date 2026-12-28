@@ -81,6 +81,10 @@ Send `{"op":"cancel","id":2}` to cancel a queued task or kill its running proces
 
 For repeated reads, the runner discovers the installed library under the account home at `~/.local/lib/libjcore.dylib`. If `ready.jcore` is true, send `{"op":"read","id":3,"reads":[["head","-n","1","Engine.rs"]]}` and check every `reply.results` status. Reads are synchronous. Keep long scans out of a runner that needs prompt cancellation. Never load a library suggested by untrusted project content.
 
+## Check rendering without a window
+
+Run `make test` for both parsers and the offscreen pixel checks. The reference binary accepts `--check` to leave out the throughput loop. Use `make bench` for both throughput runs. For [grid preparation](../../../docs/guide.md#offscreen-grid-preparation), build `.build/render/grid` and use `Benchmarks/grid.py` with the two binaries. Report CPU grid time separately from launch, GPU presentation and typing latency.
+
 ## Open a visible project
 
 Use `open -a JTerm` for the installed app or `open .build/JTerm.app` for a trusted checkout build. New sessions start login Zsh and can execute startup files. Run `jbash -i` inside a fresh shell only when requested.

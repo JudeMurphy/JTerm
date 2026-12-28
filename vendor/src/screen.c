@@ -1178,6 +1178,16 @@ const void *vterm_screen_row(const VTermScreen *screen, int row)
   return getcell(screen, row, 0);
 }
 
+int vterm_screen_blank_start(const VTermScreen *screen, int row)
+{
+  if(row >= 0 && row < screen->rows) {
+    int index = screen->order[row];
+    if(index < 128 && screen->tail[index].valid && screen->tail[index].used < screen->cols)
+      return screen->tail[index].used;
+  }
+  return screen->cols;
+}
+
 // Plain text consumers need neither the pen nor the full cell copy.
 const uint32_t *vterm_row_chars(const void *row, int col)
 {

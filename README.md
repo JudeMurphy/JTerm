@@ -52,6 +52,12 @@ The table shows the version before the current one. Both versions side by side o
 
 Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cursor query were ties. The other terminals did not run beside the new version, so compare these numbers only with each other.
 
+### Preparing the terminal grid
+
+On a 164 × 48 grid, JTerm prepared the cells for short log lines in **10.89 µs per frame**, down from 35.20 µs at `2fa8bac`. That is **3.23× faster** for this CPU work. A full grid of text took 32.39 µs, down from 38.24 µs. All 31 pairs improved in both cases.
+
+With 30 processes, the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took 330 ms, down from 412 ms, including launch and exit. That comparison used 11 shuffled pairs on an M3 Ultra. Both tests exclude GPU presentation and display latency.
+
 ## Why use JTerm
 
 - **Two views of one shell.** ⌘D follows a build below while you read the errors above.
