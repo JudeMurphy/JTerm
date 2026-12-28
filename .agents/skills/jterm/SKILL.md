@@ -1,6 +1,6 @@
 ---
 name: jterm
-description: Use JTerm on macOS for requested visible terminal sessions, tab inspection, split views, scrollback search and AppleScript automation, or use jterm-exec and jterm-jobs for approved commands, concurrent jobs, streamed output, cancellation and optional JCore reads without a window.
+description: Use JTerm on macOS for headless parallel jobs, streaming, dependencies, cancellation and automatic batching of queued JCore reads. Use the visible terminal, tab inspection, split views, scrollback search or AppleScript when requested.
 ---
 
 # JTerm
@@ -59,11 +59,16 @@ L=/path/to/runner.py; jterm-jobs sh --tail 5 "python3 '$L' npm test" "cd api && 
 
 Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default loads JCore at the first runnable `read`. `ready.jcore` means the runner accepts reads. Check `done.ok` because discovery or loading can still fail. Use `--no-jcore` to disable reads or `--jcore` to require a trusted absolute path at startup. The options conflict.
 
-Use [jterm-jobs](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#background-jobs) when the host can drain stdout and stderr while sending requests. The default `make` build includes both helpers. Run `.build/jterm-jobs --jobs 4` in the approved project. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Flush one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
+Use [jterm-jobs](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#background-jobs) when the host can drain stdout and stderr while sending requests. The default `make` build includes both helpers. Run `jterm-jobs --jobs 4` from the approved project using the installed runner or the absolute path to the checkout's `.build/jterm-jobs`. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Send one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
+
+For an external program, send an approved argument list such as `{"op":"run","id":4,"argv":["/usr/bin/git","status","--short"]}`.
+
+Queue independent JCore reads together. This example assumes the runner started in JTerm's `Tools/Jobs` directory. The first two can share a snapshot. Match each `done` event by ID and check `ok` and every `reply.results[].status`. For ID 3, inspect `reply.results[0].context.snippets` together with definitions, callers and tests. After a write, use a new ID and set `after` to the write's job ID in an array. The index verifies bytes before reuse. Check `index.reused`, `index.rescanned` and `index.parsed` in the context.
 
 ```jsonl
-{"op":"run","id":1,"argv":["/usr/bin/head","-n","2","Engine.rs"]}
-{"op":"run","id":2,"argv":["/usr/bin/wc","-l","Engine.rs"],"after":[1]}
+{"op":"read","id":1,"reads":[["head","-n","2","Cargo.toml"]]}
+{"op":"read","id":2,"reads":[["wc","-l","Cargo.toml"]]}
+{"op":"read","id":3,"reads":[["understand","src","dispatch"]]}
 ```
 
 Match unique positive IDs. Inspect `error` events and each `done.ok`, status and signal. Decode each `output` chunk from `text` or `base64` and preserve its stream and byte offset. With explicit permission to save complete logs, use `--logs /trusted/dir --preview 4096`. If truncated, inspect the matching `ID.stdout` or `ID.stderr` in the directory from `ready.logs`.
