@@ -7,7 +7,7 @@ description: Use JTerm on macOS for requested visible terminal sessions, tab ins
 
 ## Choose the right interface
 
-For short independent reads, reuse the approved JUtils MCP connection and send one `jutils_read` batch. Without MCP, use one `jutils batch` through JBash. Reserve separate jobs for commands that benefit from concurrency. When a trusted host already owns a JTerm JSON session for this project and approval scope, reuse it across related jobs. Send compatible reads together in one `read` request and check `done.ok` and each result. Use `after` for dependent reads following a successful write. Close the session when the task or permissions change.
+For short independent reads, reuse the approved JUtils MCP connection and send one `jutils_read` batch. Without MCP, use one `jutils batch` through JBash. Reserve separate jobs for commands that benefit from concurrency. When a trusted host already owns a JTerm JSON session for this project and approval scope, reuse it across related jobs. The runner automatically groups up to four adjacent independent single reads and keeps JCore readers warm. Send larger groups in one `read` request and check `done.ok` and each result. An `understand` read returns surrounding code in `snippets`. Use `after` for dependent reads following a successful write. Close the session when the task or permissions change.
 
 | Task | Route |
 | --- | --- |

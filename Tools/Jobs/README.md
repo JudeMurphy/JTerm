@@ -41,6 +41,8 @@ Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default lo
 
 ## Session contract
 
+The runner can combine up to four queued single-file reads into one JCore call. It stops at a program, an explicit batch or a dependency. Results still arrive as separate `done` events with the original IDs. Use `after` for any read that depends on a write.
+
 1. Check `ready.jobs` for the actual capacity. By default the runner uses half the available logical CPUs, rounded up and capped at 32. The file descriptor limit can reduce a requested width, especially with logs. The limit counts direct jobs. Set a lower value for children that run parallel work of their own.
 2. Write and flush one UTF-8 JSON object per line, at most 64 KiB including LF. Arrays, duplicate request fields and incomplete lines are rejected. IDs are unique positive 32-bit integers. A session accepts 65,536 jobs with at most 1,024 waiting.
 3. Match `queued`, `started`, `output` and `done` by `id`. Jobs may interleave. A rejected request produces `error`, possibly with a null ID. `after` holds up to 100 previously accepted IDs. Jobs wait for all dependencies to succeed. A failed dependency prevents launch.

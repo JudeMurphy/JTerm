@@ -934,3 +934,40 @@ fn starts_with_few_imports() {
         .collect();
     assert!(new.is_empty(), "add these to src/start.rs: {new:?}");
 }
+
+#[test]
+#[ignore = "requires the installed JCore library"]
+fn queued_reads_preserve_ids_failures_and_dependencies() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for req in [
+        json!({"op":"read","id":1,"reads":[["head","-n","1","Cargo.toml"]]}),
+        json!({"op":"read","id":2,"reads":[["cat","../Exec.rs"]]}),
+        json!({"op":"read","id":3,"reads":[["wc","-l","Cargo.toml"]]}),
+        json!({"op":"read","id":4,"reads":[["cat","Cargo.toml"]],"after":[2]}),
+        json!({"op":"read","id":5,"reads":[["head","Cargo.toml"]],"after":[3]}),
+    ] {
+        writeln!(file, "{req}").unwrap();
+    }
+    let out = binary()
+        .env("HOME", env::var_os("HOME").unwrap())
+        .stdin(file.reopen().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let done: Vec<Value> = out
+        .stdout
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(&s.unwrap()).unwrap())
+        .filter(|e| e["event"] == "done")
+        .collect();
+    assert_eq!(done.len(), 5);
+    for (i, e) in done.iter().enumerate() {
+        assert_eq!(e["id"], i + 1);
+        assert_eq!(e["ok"], i % 2 == 0);
+        if i != 3 {
+            assert_eq!(e["reply"]["id"], i + 1);
+        }
+    }
+    assert_eq!(done[0]["reply"]["results"][0]["out"], "[package]\n");
+    assert_eq!(done[3]["error"], "dependency failed");
+}

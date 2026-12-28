@@ -449,6 +449,60 @@ impl Runner {
         emit(json!({"event":"done","id":id,"ok":false,"status":null,"error":error.to_string()}))
     }
 
+    fn read_done(&mut self, id: u32, reply: Value) -> io::Result<()> {
+        let ok = reply["results"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty() && r.iter().all(|row| row["status"] == 0));
+        self.outcomes.insert(id, Some(ok));
+        emit(json!({"event":"done","id":id,"ok":ok,"reply":reply}))
+    }
+
+    // Work is already queued. Never pull a read across a program or dependency.
+    fn batch_reads(&mut self, at: usize) -> io::Result<bool> {
+        let mut commands = Vec::new();
+        for task in self.waiting.range(at..).take(4) {
+            let Work::Read(reads) = &task.work else { break };
+            let Some([cmd]) = reads.as_array().map(Vec::as_slice) else {
+                break;
+            };
+            if !task.after.is_empty()
+                || !matches!(
+                    cmd[0].as_str(),
+                    Some("head" | "tail" | "cat" | "wc" | "grep" | "sed")
+                )
+                || !cmd.as_array().is_some_and(|a| {
+                    (2..=5).contains(&a.len())
+                        && a.iter()
+                            .all(|s| s.as_str().is_some_and(|s| !s.contains('\0')))
+                })
+            {
+                break;
+            }
+            commands.push(cmd);
+        }
+        if commands.len() < 2 {
+            return Ok(false);
+        }
+        let request = json!({"id":0,"reads":commands});
+        if serde_json::to_vec(&request)?.len() > 65536 {
+            return Ok(false);
+        }
+        let Ok(reply) = self.config.core.as_mut().unwrap().read(&request) else {
+            return Ok(false);
+        };
+        let Some(rows) = reply["results"]
+            .as_array()
+            .filter(|r| r.len() == commands.len())
+        else {
+            return Ok(false);
+        };
+        for row in rows {
+            let id = self.waiting.remove(at).unwrap().id;
+            self.read_done(id, json!({"id":id,"results":[row]}))?;
+        }
+        Ok(true)
+    }
+
     fn dispatch(&mut self) -> io::Result<()> {
         let mut i = 0;
         while let Some(task) = self.waiting.get(i) {
@@ -486,6 +540,12 @@ impl Runner {
                         core.lookup();
                     }
                 }
+                if matches!(self.waiting[next].work, Work::Read(_))
+                    && self.waiting.len() > next + 1
+                    && self.batch_reads(next)?
+                {
+                    continue;
+                }
                 let Task { id, work, .. } = self.waiting.remove(next).unwrap();
                 match work {
                     Work::Read(reads) => {
@@ -496,13 +556,7 @@ impl Runner {
                             .unwrap()
                             .read(&json!({"id":id,"reads":reads}))
                         {
-                            Ok(reply) => {
-                                let ok = reply["results"].as_array().is_some_and(|r| {
-                                    !r.is_empty() && r.iter().all(|row| row["status"] == 0)
-                                });
-                                self.outcomes.insert(id, Some(ok));
-                                emit(json!({"event":"done","id":id,"ok":ok,"reply":reply}))?;
-                            }
+                            Ok(reply) => self.read_done(id, reply)?,
                             Err(e) => self.stop(id, e)?,
                         }
                     }

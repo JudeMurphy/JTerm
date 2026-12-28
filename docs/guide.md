@@ -76,6 +76,8 @@ In a client, launch once, write and flush one JSON line, read one reply, then re
 
 ### Background jobs
 
+The JSON runner automatically groups up to four adjacent, independent JCore reads already in its queue. Each keeps its own ID and `done.ok`. Project searches reuse readers within the session. Use `after` to order a read after a successful write.
+
 Use `jterm-jobs run --jobs 4` for argument lists or `jterm-jobs sh --jobs 4` for shell lines. Both accept `--jobs N` once, before or after the mode. With no mode, `jterm-jobs --jobs 4` reads JSON lines.
 
 For a few commands in one call, use [`jterm-jobs run` or `jterm-jobs sh`](../Tools/Jobs/README.md#several-commands-in-one-call). Use a `jterm-jobs` JSON session for independent builds and tests that need live output, cancellation, concurrency limits or dependencies. The Rust runner uses one macOS event queue, with no terminal window, PTY or shared daemon. The example runs two checks concurrently. The third starts only when both succeed.
