@@ -291,6 +291,15 @@ pub fn main(shell: bool, args: Vec<String>) -> io::Result<u8> {
                 done.seconds
             )
             .into_bytes();
+            // Keep short reports in one write, but never copy a large body into the header.
+            if done.text.len() >= chunk.len() {
+                write_all(&out)?;
+                write_all(&done.text)?;
+                if !done.text.ends_with(b"\n") {
+                    write_all(b"\n")?;
+                }
+                continue;
+            }
             out.extend(done.text);
             if !out.ends_with(b"\n") {
                 out.push(b'\n');

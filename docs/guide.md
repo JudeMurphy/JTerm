@@ -483,3 +483,11 @@ Upstream archive SHA-256
   <a href="https://github.com/JudeMurphy/JBash">JBash</a> ·
   <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
 </p>
+
+## Uncapped job output
+
+`run` and `sh` wait for exit status before printing the heading. Reports of 64 KiB or more now write the captured body directly after the heading. Keep the default cap for large or untrusted output. Use a JSON session for streaming.
+
+Run `python3 -I Benchmarks/jobs-output.py BEFORE AFTER 281223 31` with two universal release helpers. BEFORE was 2c4035f. On an M3 Ultra running macOS 27, each round randomized four routes to print one cached file to /dev/null. An untimed check captured each route's bytes first. The direct and macOS Bash controls send cat output straight to the sink. JTerm also reads the pipe, reports the status and keeps output ordered.
+
+For 16 MiB at 1, 10 and 30 fresh clients, the candidate won 30, 31 and 30 of 31 rounds respectively. Only the first two cleared 5%. One-client median CPU including the child fell from 8.33 to 7.50 ms. RSS is the median of within-round median peak RSS per client, not total RAM. These numbers exclude the terminal window, rendering, JSON sessions and MCP.

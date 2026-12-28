@@ -740,6 +740,37 @@ fn run_cuts_long_output_and_saves_all_of_it() {
 }
 
 #[test]
+fn uncapped_binary_report_does_not_duplicate_the_body() {
+    const SIZE: usize = 16 * 1024 * 1024;
+    let out = Command::new("/usr/bin/time")
+        .env("LC_ALL", "C")
+        .arg("-l")
+        .arg(binary().get_program())
+        .args(["run", "--jobs", "1", "--limit", "0", "/usr/bin/head", "-c"])
+        .arg(SIZE.to_string())
+        .arg("/dev/zero")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let (_, body) = out
+        .stdout
+        .split_at(out.stdout.iter().position(|&b| b == b'\n').unwrap() + 1);
+    assert!(body[..SIZE].iter().all(|&b| b == 0));
+    assert!(body[SIZE..].starts_with(b"\n== 1 jobs, "));
+    let stats = String::from_utf8(out.stderr).unwrap();
+    let rss: usize = stats
+        .lines()
+        .find(|line| line.contains("maximum resident set size"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(rss < SIZE * 2, "{stats}");
+}
+
+#[test]
 fn tail_shortens_only_jobs_that_succeed() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {

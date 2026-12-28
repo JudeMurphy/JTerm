@@ -63,6 +63,8 @@ L=/path/to/runner.py; jterm-jobs sh --tail 5 "python3 '$L' npm test" "cd api && 
 
 ## Track background jobs
 
+Keep the default output limit for large logs. Use `--limit 0` only for bounded reports you need in full. The runner keeps each body in memory until it can print in order. Run an approved MCP server directly or through `jterm-exec` since `run` and `sh` add headings.
+
 Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default loads JCore at the first runnable `read`. `ready.jcore` means the runner accepts reads. Check `done.ok` because discovery or loading can still fail. Use `--no-jcore` to disable reads or `--jcore` to require a trusted absolute path at startup. The options conflict.
 
 Use [jterm-jobs](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#background-jobs) when the host can drain stdout and stderr while sending requests. The default `make` build includes both helpers. Run `jterm-jobs --jobs 4` from the approved project using the installed runner or the absolute path to the checkout's `.build/jterm-jobs`. Check `ready.jobs` for actual capacity. Verify that each command and argument is approved. Use absolute executable paths and supply no interactive input. Send one JSON object per line, up to 64 KiB including the newline. Top-level arrays and duplicate fields are rejected.
