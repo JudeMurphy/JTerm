@@ -115,6 +115,8 @@ Find ignores case and searches one display row at a time. If a path wraps, searc
 
 ## Agent skill
 
+On a new Mac, follow the [agent setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) to install the matching tools and verify JCore, skills and MCP.
+
 The [JTerm skill](../.agents/skills/jterm/SKILL.md) helps Codex and Claude Code choose between an [agent runner](#run-an-agent-without-a-terminal) and a visible session, inspect a specific tab or search scrollback. Use [JBash](https://github.com/JudeMurphy/JBash/blob/main/README.md#for-ai-agents) for scripts and [JUtils](https://github.com/JudeMurphy/JUtils/blob/main/README.md#for-ai-agents) to inspect saved files. The [agent command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) covers all three tools.
 
 | Agent | Example prompt |

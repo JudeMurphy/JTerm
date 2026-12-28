@@ -1,9 +1,13 @@
 ---
 name: jterm
-description: Use JTerm on macOS for headless parallel jobs, streaming, dependencies, cancellation and automatic batching of queued JCore reads. Use the visible terminal, tab inspection, split views, scrollback search or AppleScript when requested.
+description: Use JTerm on macOS for headless parallel jobs, streaming, dependencies, cancellation and automatic batching of queued JCore reads. Use the visible terminal, tab inspection, split views, scrollback search or AppleScript when requested. Also use for JTerm setup and performance checks.
 ---
 
 # JTerm
+
+## Set up or verify a Mac
+
+For installation, migration or missing fast paths, follow the [shared setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) or read `~/.local/share/jude-tools/JUtils/docs/agent-setup.md` locally. For an existing install, run `python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"` if present. Older installers ignore `--check` and can write files. Verify a fresh MCP connection in the approved project. Keep normal requests on the existing connection.
 
 ## Choose the right interface
 

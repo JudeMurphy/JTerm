@@ -64,6 +64,8 @@ Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cu
 
 ## For AI agents
 
+**[Set up all three tools on a new Mac](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md)**. The guide covers installation, JCore, Codex and Claude Code skills, project-scoped MCP and a check for warm searches.
+
 [`jterm-jobs`](Tools/Jobs/README.md) runs independent commands in parallel without opening a window. Use `run` for argument lists separated by `:::` and `sh` for shell expressions. Run `make jobs` to build the runner alone. From this checkout, use `.build/jterm-jobs` if the command is outside your `PATH`.
 
 ```sh
@@ -120,6 +122,8 @@ No startup change beat 5%. Metal and macOS integration stayed unchanged. We buil
 Run `python3 bench/run.py` from a full clone with Python 3.11+, Xcode tools and Rust. It generates fresh inputs, including sample text for less and vim and synthetic substitutes for process lists and Git output. For Blood, add `--blood KIT SOURCE` with the [macos-arm64 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [tagged source](https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25). Both hashes are checked before building in a temporary folder.
 
 ## Install
+
+For agent work, use the [combined installer and verification guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md). The commands below build the windowed app.
 
 You need Xcode or its Command Line Tools, and rustup.
 
