@@ -129,6 +129,8 @@ Run `python3 bench/run.py` from a full clone with Python 3.11+, Xcode tools and 
 
 ## Install
 
+When updating the command-line tools, use `make agent jobs`. Each helper replaces its previous version only after both Mac architectures and the signature pass verification. In [six simulated failures](Tests/Publish.py), the previous build lost the installed file in all six cases. The new build preserved it in all six. Active clients continued working in separate tests with 1, 10 and 30 clients.
+
 Follow the [combined setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) for agent work. Then verify that `jterm-exec` can launch a program and `jterm-jobs` can complete two JCore reads. This check runs without opening a window.
 
 ```sh

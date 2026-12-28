@@ -27,13 +27,27 @@ JOBS_SOURCE = Tools/Jobs/Cargo.toml Tools/Jobs/Cargo.lock $(wildcard Tools/Jobs/
 
 jobs: .build/jterm-jobs
 
+# The installed commands can point here. Only publish a complete, verified file.
+.PRECIOUS: .build/jterm-jobs .build/jterm-exec
+define publish_helper
+	@set -eu; \
+	tmp=$$(mktemp -d "$(@D)/.helper.XXXXXX"); \
+	out="$$tmp/$(@F)"; \
+	trap 'if test -f "$$out"; then rm -f "$$out"; fi; rmdir "$$tmp"' EXIT; \
+	lipo=$$(xcrun --find lipo); \
+	"$$lipo" -create $(1) -output "$$out"; \
+	codesign --force --sign - --timestamp=none "$$out"; \
+	archs=$$("$$lipo" -archs "$$out"); \
+	case "$$archs" in "arm64 x86_64"|"x86_64 arm64") ;; \
+	    *) echo "Expected arm64 and x86_64 in $@, got $$archs" >&2; exit 1 ;; esac; \
+	codesign --verify --strict --all-architectures "$$out"; \
+	test ! -d "$@"; \
+	mv -f "$$out" "$@"
+endef
+
 .build/jterm-jobs: $(JOBS_SOURCE) Makefile rust-toolchain.toml
 	cargo build $(JOBS_FLAGS) --release --bin jterm-jobs --target aarch64-apple-darwin --target x86_64-apple-darwin
-	lipo -create .build/jobs/aarch64-apple-darwin/release/jterm-jobs .build/jobs/x86_64-apple-darwin/release/jterm-jobs -output $@
-	codesign --force --sign - --timestamp=none $@
-	lipo $@ -verify_arch arm64
-	lipo $@ -verify_arch x86_64
-	codesign --verify --strict --all-architectures $@
+	$(call publish_helper,.build/jobs/aarch64-apple-darwin/release/jterm-jobs .build/jobs/x86_64-apple-darwin/release/jterm-jobs)
 
 test-jobs: jobs
 	JTERM_JOBS="$(CURDIR)/.build/jterm-jobs" cargo test $(JOBS_FLAGS)
@@ -43,11 +57,7 @@ test-jobs: jobs
 	rustc $(RUSTFLAGS) -C strip=symbols --target $*-apple-darwin $< -o $@
 
 .build/jterm-exec: .build/jterm-exec-aarch64 .build/jterm-exec-x86_64
-	lipo -create $^ -output $@
-	codesign --force --sign - --timestamp=none $@
-	lipo $@ -verify_arch arm64
-	lipo $@ -verify_arch x86_64
-	codesign --verify --strict --all-architectures $@
+	$(call publish_helper,$^)
 
 # Keep the signing choice local and rebuild both bundles when it changes.
 .signing-identity:
@@ -112,6 +122,7 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
 test: .build/test .build/reference .build/reader-test .build/render/test .build/render/typing .build/compare-test test-agent test-jobs
+	python3 -I Tests/Publish.py
 	.build/reference --check
 	.build/test
 	.build/reader-test

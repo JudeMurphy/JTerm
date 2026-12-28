@@ -9,6 +9,8 @@ description: Use JTerm on macOS for headless parallel jobs, streaming, dependenc
 
 For installation, migration or missing fast paths, follow the [shared setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) or read `~/.local/share/jude-tools/JUtils/docs/agent-setup.md` locally. For an existing install, run `python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"` if present. Older installers ignore `--check` and can write files. Verify a fresh MCP connection in the approved project. Keep normal requests on the existing connection.
 
+Use `make agent jobs` for a helper-only build. Each verified replacement takes effect on the next launch. Keep active sessions running and avoid `make clean` when installed links point into `.build`.
+
 ## Choose the right interface
 
 For short independent reads, reuse the approved JUtils MCP connection and send one `jutils_read` batch. Without MCP, use one `jutils batch` through JBash. Reserve separate jobs for commands that benefit from concurrency. When a trusted host already owns a JTerm JSON session for this project and approval scope, reuse it across related jobs. The runner automatically groups up to four adjacent independent single reads and keeps JCore readers warm. Send larger groups in one `read` request and check `done.ok` and each result. An `understand` read returns surrounding code in `snippets`. Use `after` for dependent reads following a successful write. Close the session when the task or permissions change.
