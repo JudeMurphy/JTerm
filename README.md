@@ -64,12 +64,14 @@ Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cu
 
 ## For AI agents
 
-An agent doesn't need a window to run work. [`jterm-jobs`](Tools/Jobs/README.md) runs several commands in one call:
+[`jterm-jobs`](Tools/Jobs/README.md) runs independent commands in parallel without opening a window. Use `run` for argument lists separated by `:::` and `sh` for shell expressions. Run `make jobs` to build the runner alone. From this checkout, use `.build/jterm-jobs` if the command is outside your `PATH`.
 
 ```sh
-jterm-jobs run git status --short ::: npm run lint ::: wc -l src/app.ts
-jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
+jterm-jobs run --jobs 2 git status --short ::: git log -1 --oneline
+jterm-jobs --jobs 2 sh 'git diff --stat' 'cd Tools/Jobs && git ls-files src'
 ```
+
+Set `--jobs N` once, before or after `run` or `sh`, to limit concurrency to 1–100 jobs. Without a mode, `jterm-jobs --jobs 2` reads JSON lines from standard input.
 
 - **Side by side, read in order:** the jobs run at the same time and each result appears in the order you wrote it.
 - **No lost failures:** every job shows its exit status, the last line names the failed ones, and the call returns the first failure. `a & b & wait` returns 0.
@@ -77,9 +79,9 @@ jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
 - **Fits the Mac:** the number of jobs at once follows the free cores, and a busy Mac still runs several.
 - **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
 
-For live output, cancellation and jobs that wait for others, the same program takes [JSON lines](Tools/Jobs/README.md#session-contract). Build it alone with `make jobs`.
+For live output, cancellation or dependencies, reuse a private [JSON session](Tools/Jobs/README.md#session-contract) within one task and permission scope. Check every `done.ok`. JTerm runs programs with your file permissions and applies no filename filter.
 
-For a single command, start it directly, that is faster. There is a [skill](.agents/skills/jterm/SKILL.md) for Codex and Claude Code and an [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
+Run a single command directly. For several short file reads, use one [JUtils](https://github.com/JudeMurphy/JUtils) batch or one read-only MCP request. See the [skill for Codex and Claude Code](.agents/skills/jterm/SKILL.md) and the [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
 
 ## Rust, C and Blood
 
