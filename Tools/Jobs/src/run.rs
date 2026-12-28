@@ -49,7 +49,7 @@ fn plan(shell: bool, args: Vec<String>) -> Option<Plan> {
     while let Some(key) = args.next_if(|a| a.starts_with("--")) {
         let value = args.next()?.parse().ok()?;
         match key.as_str() {
-            "--jobs" if (1..=100).contains(&value) => jobs = Some(value),
+            "--jobs" if jobs.is_none() && (1..=100).contains(&value) => jobs = Some(value),
             "--limit" => limit = value,
             "--tail" => tail = Some(value),
             _ => return None,

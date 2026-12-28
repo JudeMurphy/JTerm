@@ -12,7 +12,7 @@ jterm-jobs sh [--jobs N] [--limit BYTES] [--tail LINES] 'SHELL LINE' 'SHELL LINE
 ```
 
 ```console
-$ jterm-jobs run wc -l App.m ::: ls /nope ::: git status --short
+$ jterm-jobs run --jobs 4 wc -l App.m ::: ls /nope ::: git status --short
 == 1/3 exit 0, 0.0 s: wc -l App.m
     1291 App.m
 == 2/3 exit 1, 0.0 s: ls /nope
@@ -25,7 +25,7 @@ ls: /nope: No such file or directory
 - `sh` runs each argument as one shell line, with `~/.local/bin/jbash` when it is installed and `/bin/bash` otherwise. A line sees exported variables, not functions or plain variables of the calling shell. In double quotes the calling shell fills them in: `L=/path/lease.py; jterm-jobs sh "python3 '$L' make test"`.
 - All jobs run, also after a failure. Results print in the given order as soon as their turn comes. stdout and stderr of a job are joined in the order they were written.
 - The exit status is that of the first failed job in the given order, 0 when all succeed. A signal counts as 128 plus its number, a missing program as 127, another start failure as 126. A usage error is 2.
-- Without `--jobs`, the width is the number of cores minus the current load, at most 32. A busy Mac still runs a quarter of its cores at once, never fewer than 4, because jobs often only wait. Give a small number to jobs that use several cores themselves.
+- Pass `--jobs N` once, before or after `run` or `sh`. Without `--jobs`, the width is the number of cores minus the current load, at most 32. A busy Mac still runs a quarter of its cores at once, never fewer than 4, because jobs often only wait. Give a small number to jobs that use several cores themselves.
 - `--limit` is the output for the whole call, 24,000 bytes by default and at least 1,000 per job. A job over its share shows its start and end, and the reply names a private file (0600) below `TMPDIR` with all of it. The file stays until you or macOS remove it. `--limit 0` shows everything and saves nothing.
 - `--tail N` shows the last N lines of a job that succeeds and saves the rest the same way. A failed job keeps its usual report. `--tail 0` leaves only the heading and the file. The rest is saved with `--limit 0` too. If the lines exceed the limit or the rest cannot be saved, the usual report appears.
 - Do not pipe the call into `head`. When `head` closes the pipe, unfinished jobs are stopped, and the shell reports the status of `head`, usually 0. Use a small `--limit`.

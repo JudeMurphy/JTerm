@@ -631,7 +631,14 @@ fn serve() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
+    let mut words: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, _, mode, ..] = words.as_slice()
+        && flag == "--jobs"
+        && (mode == "run" || mode == "sh")
+    {
+        words[..3].rotate_right(1);
+    }
+    let mut args = words.into_iter();
     let result = match args.next().as_deref().and_then(|a| a.to_str()) {
         Some(mode @ ("run" | "sh")) => args
             .map(|a| a.into_string())

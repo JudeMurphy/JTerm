@@ -41,11 +41,11 @@ Match the reply by `id`, keep stderr separate, close stdin and wait when finishe
 ## Run several commands in one call
 
 ```sh
-jterm-jobs run git status --short ::: npm run lint ::: wc -l src/app.ts
+jterm-jobs run --jobs 4 git status --short ::: npm run lint ::: wc -l src/app.ts
 jterm-jobs sh 'git log --oneline | head -5' 'cd api && make check'
 ```
 
-`sh` runs each line in `~/.local/bin/jbash` if it is installed, otherwise in `/bin/bash`. The [differences from Bash](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) of JBash count here too. `--jobs` takes 1 to 100. `--jcore` names a trusted JCore library for reads inside the runner.
+`sh` runs each line in `~/.local/bin/jbash` if it is installed, otherwise in `/bin/bash`. The [differences from Bash](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) of JBash count here too. Use `--jobs N` once, before or after `run` or `sh`, with N from 1 to 100. Without a mode the runner expects JSON lines. `--jcore` names a trusted JCore library for reads inside the runner.
 
 Use this instead of `a & b & wait`, which returns 0 when a job fails, and instead of a `for` loop over independent slow commands. Results come back in the given order with an exit status each. The last line says `all ok` or names the failed jobs, and the call returns the first failure. Long output is cut in the middle, and the reply names a private file with all of it. Read that file instead of running the job again. Never pipe the call into `head` or `tail`: `head` stops unfinished jobs, and both hide the exit status. Use `--tail 5` to see only the last lines of jobs that succeed; a failed job keeps its longer report. `--limit 2000` shortens all of them. `sh` lines see exported variables, not functions or plain variables of your shell. Put a line in double quotes to fill in a plain variable. Each command needs the same approval as when run alone. Heavy tests and builds keep their prescribed runner, which can be one of the commands:
 

@@ -845,12 +845,29 @@ fn run_stops_its_jobs_when_it_is_stopped() {
 }
 
 #[test]
+fn jobs_before_run_or_sh_preserves_order_and_failure() {
+    for args in [
+        &["--jobs", "2", "run", "echo", "first", ":::", "false"][..],
+        &["--jobs", "2", "sh", "echo first", "exit 1"],
+    ] {
+        let (code, text) = together(args);
+        assert_eq!(code, Some(1));
+        let rows = lines(&text);
+        assert!(rows[0].starts_with("== 1/2 exit 0: "));
+        assert_eq!(rows[1], "first");
+        assert!(rows[2].starts_with("== 2/2 exit 1: "));
+    }
+}
+
+#[test]
 fn run_refuses_what_it_does_not_know() {
     for args in [
         &["run"][..],
         &["run", "true", ":::"],
         &["run", "--job", "2", "true"],
         &["sh", "--jobs", "0", "true"],
+        &["--jobs", "101", "run", "true"],
+        &["--jobs", "2", "sh", "--jobs", "4", "true"],
     ] {
         let out = binary().args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2));
