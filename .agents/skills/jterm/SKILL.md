@@ -7,11 +7,13 @@ description: Use JTerm on macOS for requested visible terminal sessions, tab ins
 
 ## Choose the right interface
 
+For short independent reads, reuse the approved JUtils MCP connection and send one `jutils_read` batch. Without MCP, use one `jutils batch` through JBash. Reserve separate jobs for commands that benefit from concurrency. When a trusted host already owns a JTerm JSON session for this project and approval scope, reuse it across related jobs. Send compatible reads together in one `read` request and check `done.ok` and each result. Use `after` for dependent reads following a successful write. Close the session when the task or permissions change.
+
 | Task | Route |
 | --- | --- |
 | Capture stdout, stderr and exit status | Launch the executable directly in the agent runner. Use JBash or the specified interpreter for shell syntax. |
 | A noninteractive integration requires a JTerm entry point | Use `jterm-exec` with the runner's pipes. |
-| Run several independent commands | `jterm-jobs run CMD ... ::: CMD ...`, or `jterm-jobs sh 'LINE' 'LINE'` for pipes and `&&`. |
+| Run several independent commands | `jterm-jobs run --jobs 4 CMD ... ::: CMD ...`, or `jterm-jobs sh --jobs 4 'LINE' 'LINE'` for pipes and `&&`. |
 | Follow live output, cancel jobs or make one wait for another | Start one approved `jterm-jobs` JSON session per project and permission boundary. |
 | Show a build, revisit terminal output or inspect a requested tab | Use the trusted JTerm app. |
 | Inspect source or a saved log | Use project search or approved JUtils MCP tools directly. Choose `jutils_understand` for one symbol or an array of related names under one root. Use `jutils_read` for excerpts or mixed reads. Scrollback may be incomplete. |
