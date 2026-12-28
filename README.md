@@ -79,7 +79,18 @@ Set `--jobs N` once, before or after `run` or `sh`, to limit concurrency to 1–
 - **Fits the Mac:** the number of jobs at once follows the free cores, and a busy Mac still runs several.
 - **Fast reads:** with [JUtils](https://github.com/JudeMurphy/JUtils) loaded it answers **48,612 small file reads per second**. Starting macOS `head` each time reaches 5,584.
 
-For live output, cancellation or dependencies, reuse a private [JSON session](Tools/Jobs/README.md#session-contract) within one task and permission scope. The runner automatically groups up to four compatible queued reads into one JCore call. Check every `done.ok`. JTerm runs programs with your file permissions and applies no filename filter.
+For live output, cancellation or dependencies, reuse a private [JSON session](Tools/Jobs/README.md#session-contract) within one task, project and permission scope. With JCore installed, try these requests from the JTerm checkout.
+
+```sh
+jterm-jobs --jobs 2 <<'JSON'
+{"op":"read","id":1,"reads":[["head","-n","1","Tools/Jobs/Cargo.toml"]]}
+{"op":"read","id":2,"reads":[["understand","Tools/Jobs/src","dispatch"]]}
+JSON
+```
+
+Match each `done` event by `id` and check `done.ok`. Job 1 reads the package header. Job 2 finds the runner’s `dispatch` method and returns surrounding code in `done.reply.results[0].context.snippets`.
+
+The runner can combine up to four compatible queued single-file reads. If a read needs the result of an earlier job, add its ID to `after`. For example, `"after":[1]` waits for job 1 to succeed. JTerm runs programs with your file permissions and applies no filename filter.
 
 Run a single command directly. For several short file reads, use one [JUtils](https://github.com/JudeMurphy/JUtils) batch or one read-only MCP request. See the [skill for Codex and Claude Code](.agents/skills/jterm/SKILL.md) and the [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
 
