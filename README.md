@@ -104,6 +104,22 @@ The runner can combine up to four compatible queued single-file reads. If a read
 
 Run a single command directly. For several short file reads, use one [JUtils](https://github.com/JudeMurphy/JUtils) batch or one read-only MCP request. See the [skill for Codex and Claude Code](.agents/skills/jterm/SKILL.md) and the [agent guide](docs/guide.md#run-an-agent-without-a-terminal).
 
+## Concurrent terminal output
+
+When five PTY readers each have at least 8 KiB buffered and need more input, JTerm lets macOS wake the readers for the next millisecond. This gives the writers more CPU time. An idle tab never counts toward the threshold.
+
+Median milliseconds on an M3 Ultra with macOS 27.0.1, from 100 randomized pairs per case against [4468766](https://github.com/JudeMurphy/JTerm/commit/44687668368272e44e4faa5e2e0201e473c7b5ab). Each cell shows the previous build → this build. CPU is the terminal process alone, summed across threads.
+
+|Replay|1 PTY wall|10 PTYs wall|30 PTYs wall|30 PTYs CPU|
+|---|---:|---:|---:|---:|
+|less|0.258 → 0.257|5.88 → 4.64|21.64 → 19.40|123.2 → 90.3|
+|vim|0.319 → 0.321|7.72 → 6.12|28.55 → 26.48|196.9 → 132.6|
+|100 KB JSON|0.378 → 0.372|10.62 → 9.00|40.68 → 38.86|289.4 → 183.6|
+
+Run `python3 -I bench/run.py --reader` from a full clone. The test checks echoed keys, every byte, cursor positions and history lengths. It times delivery through the parser, excluding drawing. Short replies and single sessions showed no consistent gain. Key echo varied in both directions, including 88 → 92 µs for 30 less sessions. These figures cover terminal tabs. Headless jobs and MCP use separate transports.
+
+A separate 60-pair control removed all refill waits from the same engine, leaving macOS dispatch to schedule every read. For 100 KB JSON the adaptive reader took 0.38 vs 0.76 ms with one PTY. Immediate delivery still led with ten (7.49 vs 8.96 ms) and thirty (35.36 vs 36.86 ms). This is a comparison of reader policies inside JTerm.
+
 ## Rust, C and Blood
 
 We kept the Rust and C engine. On 27 December 2026 we tested two changes against `28aa1af` on an Apple M3 Ultra running macOS 27.0.1 with rustc 1.100.0.

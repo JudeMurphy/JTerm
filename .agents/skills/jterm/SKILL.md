@@ -89,6 +89,8 @@ For repeated reads, the runner discovers the installed library under the account
 
 Run `make test` for both parsers and the offscreen pixel checks. The reference binary accepts `--check` to leave out the throughput loop. Use `make bench` for both throughput runs. For [grid preparation](../../../docs/guide.md#offscreen-grid-preparation), build `.build/render/grid` and use `Benchmarks/grid.py` with the two binaries. Report CPU grid time separately from launch, GPU presentation and typing latency.
 
+For concurrent tab performance, run `python3 -I bench/run.py --reader` under the shared CPU lease. It exercises real PTYs headlessly at 1, 10 and 30 sessions. Report parser delivery, process CPU and key echo separately. Keep MCP on its existing pipe. The terminal's adaptive read policy applies only to PTYs.
+
 ## Open a visible project
 
 Use `open -a JTerm` for the installed app or `open .build/JTerm.app` for a trusted checkout build. New sessions start login Zsh and can execute startup files. Run `jbash -i` inside a fresh shell only when requested.

@@ -6,6 +6,8 @@ JTerm runs programs with your file permissions and applies no filename filter. T
 
 Keep MCP frames off the human-readable `run` and `sh` routes. Use the approved server directly or a trusted `jterm-exec` launcher to preserve its byte stream. Even `--limit 0` includes headings, waits for completion and can add a newline.
 
+Use pipes for MCP even under heavy load. A PTY can echo input or translate line endings. The app's adaptive PTY reader has no role in this path. With the three tools installed, run `python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"` to verify a read through `jterm-exec` and the JUtils MCP server.
+
 ## Several commands in one call
 
 ```text

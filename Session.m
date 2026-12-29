@@ -1,11 +1,16 @@
 #import "Session.h"
 #include <fcntl.h>
 #include <libproc.h>
+#include <stdatomic.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <util.h>
 #include <unistd.h>
+
+// Scheduling hints only. Neither value transfers session data between queues.
+static atomic_uint activeReaders;
+static atomic_ullong directUntil;
 
 @implementation Session {
     Terminal _term;
@@ -88,6 +93,7 @@
         BOOL eof = NO;
         int retries = 0;
         unsigned long long until = 0;
+        unsigned readers = 0;
         while (used < sizeof bytes) {
             ssize_t n = read(master, bytes+used, sizeof bytes-used);
             if (n > 0) { used += n; retries = 0; continue; }
@@ -95,6 +101,16 @@
             if (n < 0 && errno == EAGAIN) {
                 // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
                 if (used && used%1024 == 0) {
+                    // Five simultaneous bulk drains can starve the PTY writers. For one
+                    // refill interval let dispatch wake readers instead of polling.
+                    if (!retries) {
+                        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                        if (!readers && used >= 8192)
+                            readers = atomic_fetch_add_explicit(&activeReaders,1,memory_order_relaxed)+1;
+                        if (readers >= 5)
+                            atomic_store_explicit(&directUntil,now+1000000,memory_order_relaxed);
+                        if (now < atomic_load_explicit(&directUntil,memory_order_relaxed)) break;
+                    }
                     if (++retries > 48) {
                         // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one,
                         // up to 1 ms for a piece and 4 ms for a batch.
@@ -119,6 +135,7 @@
             } else eof = YES;
             break;
         }
+        if (readers) atomic_fetch_sub_explicit(&activeReaders,1,memory_order_relaxed);
         if (!used && !eof) return;
         dispatch_semaphore_wait(slots,DISPATCH_TIME_FOREVER);
         NSData *chunk = [[NSData alloc] initWithBytes:bytes length:used];

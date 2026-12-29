@@ -53,7 +53,7 @@ static void request(void){
 }
 @end
 int main(int argc,char**argv){@autoreleasepool{
- count=left=atoi(argv[1]);assert(count==1||count==8||count==30);
+ count=left=atoi(argv[1]);assert(count==1||count==8||count==10||count==30);
  for(int i=0;i<6;i++){FILE*f=fopen((const char*[]){"rec/less","rec/vim","rec/top","rec/git","rec/help","rec/json"}[i],"r");assert(f);sizes[i]=fread(payload[i],1,sizeof payload[i],f);assert(sizes[i]&&feof(f));fclose(f);}
  for(int i=0;i<count;i++){NSError*e=nil;all[i]=[[Reader alloc]initWithRows:24 cols:80 directory:nil view:nil error:&e];assert(all[i]);all[i].idx=i;}
  dispatch_main();

@@ -73,7 +73,7 @@ def blood(tmp, archives):
     return sandbox
 
 
-def readers(arms, jobs, cases, pairs):
+def readers(arms, jobs, cases, pairs, detail=False):
     def line(p):
         if not select.select([p.stdout], [], [], 40)[0]:
             raise TimeoutError("reader")
@@ -109,6 +109,12 @@ def readers(arms, jobs, cases, pairs):
                 wall = sorted(r[0] for r in side)
                 return (round(st.median(wall)/1e6, 5), round(wall[(95*pairs-1)//100]/1e6, 5))
             print(names[k], jobs, *map(metrics, pair))
+            if detail:
+                for label, side in zip(arms, pair):
+                    cpu = st.median(r[1] for r in side) / 1e6
+                    keys = st.median(t for r in side for t in r[3:3+jobs]) / 1e3
+                    print(f"  {label} CPU {cpu:.4f} ms, key echo {keys:.2f} us")
+                print("  trial wins (wall, CPU)", *(sum(b[i] < a[i] for a, b in zip(*pair)) for i in (0, 1)))
 
 
 def feeds(arms, name, modes=(0, 0), sandbox=(), chunk=4096):
@@ -131,17 +137,28 @@ def feeds(arms, name, modes=(0, 0), sandbox=(), chunk=4096):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blood", nargs=2, metavar=("KIT", "SOURCE"), type=Path)
+    parser.add_argument("--reader", action="store_true", help="compare PTY reader contention only")
     args = parser.parse_args()
+    if args.reader and args.blood:
+        parser.error("--reader and --blood measure different layers")
     archives = [x.resolve() for x in args.blood or []]
     with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
         tmp = Path.cwd()
         run(sys.executable, "-I", HERE/"capture.py")
-        run("git", "archive", BASE, "-o", tmp/"base.tar", cwd=ROOT)
+        revision = "44687668368272e44e4faa5e2e0201e473c7b5ab" if args.reader else BASE
+        run("git", "archive", revision, "-o", tmp/"base.tar", cwd=ROOT)
         base = tmp/"base"
         base.mkdir()
         run("tar", "-xf", "base.tar", "-C", base)
         run("rustc", "--edition", "2024", "-O", "-C", "panic=abort", "-C", "lto=fat",
             "-C", "codegen-units=1", "--crate-type", "staticlib", "Engine.rs", "-o", tmp/"engine.a", cwd=ROOT)
+        if args.reader:
+            for label, source in [("base", base), ("trial", ROOT)]:
+                compile_core(label, source, source/"vendor/src/screen.c")
+            print("PTY wall (median, p95) ms: 4468766 / trial, 100 pairs, median CPU and key echo")
+            for n in (1, 10, 30):
+                readers(["base", "trial"], n, range(6), 100, detail=True)
+            return
         for label, source, screen in [("base", base, base), ("A", ROOT, base), ("AB", ROOT, ROOT)]:
             compile_core(label, source, screen/"vendor/src/screen.c")
         print("Session (median, p95) ms: A / AB")
