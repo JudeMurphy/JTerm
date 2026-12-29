@@ -398,7 +398,8 @@ static const VTermScreenCell *scrollCell(Terminal *t, Line *line, int col) {
     return &slot->cells[col];
 }
 
-VTermScreenCell terminalCell(Terminal *t, int row, int col) {
+// Keep the live row lookup inside the renderer's cell loop.
+__attribute__((always_inline)) VTermScreenCell terminalCell(Terminal *t, int row, int col) {
     Line *line = terminalHistoryLine(t,row);
     if (line) {
         if (col >= 0 && col < line->cols) {

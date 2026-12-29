@@ -54,9 +54,9 @@ Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cu
 
 ### Preparing the terminal grid
 
-On a 164 × 48 grid, JTerm prepared the cells for short log lines in **10.89 µs per frame**, down from 35.20 µs at `2fa8bac`. That is **3.23× faster** for this CPU work. A full grid of text took 32.39 µs, down from 38.24 µs. All 31 pairs improved in both cases.
+On a 164 × 48 grid, a one-line edit took **0.73 µs** to parse and prepare for drawing, down from 10.94 µs. Scrolling in one new line took **2.99 µs**, down from 11.43 µs. JTerm reuses cells for rows that stayed the same, even when those rows moved on screen. All 31 pairs improved in both cases.
 
-With 30 processes, the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took 330 ms, down from 412 ms, including launch and exit. That comparison used 11 shuffled pairs on an M3 Ultra. Both tests exclude GPU presentation and display latency.
+With 30 processes, the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took **316 ms**, down from 395 ms, including launch and exit. The comparison used `f971625` and this revision on an M3 Ultra. It measures CPU work with Metal buffers and excludes GPU presentation and display latency.
 
 ## Why use JTerm
 

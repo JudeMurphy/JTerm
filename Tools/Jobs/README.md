@@ -86,6 +86,13 @@ Each read runs synchronously. A large index scan delays stream delivery and canc
 
 ## Verify
 
+To check that MCP grid inspection preserves the response bytes, run this from the JTerm checkout with the trusted JUtils worker installed. It compares a direct worker with the same worker launched through `jterm-exec`. Both read `Benchmarks/Grid.m` and `Renderer.m` over pipes.
+
+```sh
+make test-agent
+JUTILS_AGENT="$HOME/.local/bin/jutils-agent" .build/exec-test --ignored grid_inspection_preserves_mcp_frames
+```
+
 Run `make test-jobs` from the JTerm checkout. To include the integration test on a host with JCore installed, run the following after `make`.
 
 ```sh

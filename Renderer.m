@@ -45,7 +45,10 @@ NSString *cellString(VTermScreenCell cell) {
     CGContextRef _bitmap;
     id<MTLBuffer> _grids[3];
     id<MTLCommandBuffer> _frames[3];
-    int _frame;
+    uint64_t _stamp[3][VTERM_TRACKED_ROWS];
+    int _lastRow[VTERM_TRACKED_ROWS];
+    uint32_t _foreground, _background;
+    int _frame, _gridCols;
 }
 
 + (id<MTLComputePipelineState>)makePipeline:(NSError **)error {
@@ -90,6 +93,7 @@ NSString *cellString(VTermScreenCell cell) {
 }
 
 - (void)resetAtlasForCells:(int)count {
+    memset(_stamp, 0, sizeof _stamp);
     memset(_ascii, 0, sizeof _ascii);
     memset(_recent, 0, sizeof _recent);
     _glyphs = [NSMutableDictionary dictionary];
@@ -171,9 +175,11 @@ NSString *cellString(VTermScreenCell cell) {
     int x = (slot % _across)*_width*2, y = (slot / _across)*_height;
     [_atlas replaceRegion:MTLRegionMake2D(x,y,_width*2,_height) mipmapLevel:0
                 withBytes:CGBitmapContextGetData(_bitmap) bytesPerRow:CGBitmapContextGetBytesPerRow(_bitmap)];
-    if (ascii) _ascii[font][ch] = slot;
-    else _glyphs[key] = @(slot);
-    return slot;
+    // Slot zero is reserved. Cache the two 16-bit atlas coordinates used by the shader.
+    uint32_t position = (uint32_t)y << 16 | (uint16_t)x;
+    if (ascii) _ascii[font][ch] = position;
+    else _glyphs[key] = @(position);
+    return position;
 }
 
 - (void)draw:(Terminal *)t offset:(int)offset selection:(NSRange)selection focused:(BOOL)focused {
@@ -185,8 +191,18 @@ NSString *cellString(VTermScreenCell cell) {
     int slot = _frame;
     _frame = (_frame+1)%3;
     NSUInteger bytes = t->rows*t->cols*sizeof(Cell);
-    if (_grids[slot].length != bytes || (_frames[slot] && _frames[slot].status < MTLCommandBufferStatusCompleted))
+    if (_grids[slot].length != bytes || (_frames[slot] && _frames[slot].status < MTLCommandBufferStatusCompleted)) {
+        memset(_stamp[slot], 0, sizeof _stamp[slot]);
         _grids[slot] = [_layer.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    }
+    if (_gridCols != t->cols || _foreground != t->foreground || _background != t->background) {
+        memset(_stamp, 0, sizeof _stamp);
+        _gridCols = t->cols;
+        _foreground = t->foreground;
+        _background = t->background;
+    }
+    int previous = (slot+2)%3;
+    const Cell *source = _grids[previous].contents;
     id<MTLBuffer> grid = _grids[slot];
     if (!grid) return;
     Cell *cells = grid.contents;
@@ -196,8 +212,28 @@ NSString *cellString(VTermScreenCell cell) {
 retry:
     for (int r=0; r<t->rows; r++) {
         int row = r - offset;
+        NSUInteger start = (row+HistoryLimit)*t->cols;
+        BOOL selected = selection.length && selection.location < start+t->cols && NSMaxRange(selection) > start;
+        int caret = focused && t->cursorVisible && row == cursor.row ? cursor.col : -1;
+        BOOL plain = !selected && caret < 0;
+        if (r < VTERM_TRACKED_ROWS) {
+            int physical;
+            uint64_t stamp = plain ? vterm_screen_row_stamp(t->screen,row,&physical) : 0;
+            uint64_t stored = _stamp[slot][r];
+            _stamp[slot][r] = stamp;
+            if (stamp) {
+                int from = _lastRow[physical];
+                _lastRow[physical] = r;
+                if (stored == stamp) continue;
+                // Full-width scrolling rotates physical rows. Both readers leave the last grid intact.
+                if (source && _stamp[previous][from] == stamp) {
+                    memcpy(cells+r*t->cols, source+from*t->cols, t->cols*sizeof(Cell));
+                    continue;
+                }
+            }
+        }
         int end = t->cols;
-        if (!selection.length && !(focused && t->cursorVisible && row == cursor.row)) {
+        if (plain) {
             int blank = vterm_screen_blank_start(t->screen,row);
             if (blank < end) end = blank+1;
         }
@@ -214,11 +250,11 @@ retry:
             c->ink = terminalRGB(t,src.attrs.reverse ? src.bg : src.fg);
             c->paper = terminalRGB(t,src.attrs.reverse ? src.fg : src.bg);
             c->style = (src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0);
-            if (NSLocationInRange((row+HistoryLimit)*t->cols+col,selection)) {
+            if (NSLocationInRange(start+col,selection)) {
                 c->paper = t->selection;
                 c->ink = 0xFFFFFF;
             }
-            if (focused && t->cursorVisible && row == cursor.row && col == cursor.col) {
+            if (col == caret) {
                 if (t->cursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) c->style |= 4;
                 else if (t->cursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) c->style |= 8;
                 else { c->paper = t->cursor; c->ink = t->background; }
@@ -233,8 +269,8 @@ retry:
                     if (!_atlas) return;
                     goto retry;
                 }
-                c->x = (slot % _across)*_width*2;
-                c->y = (slot / _across)*_height;
+                c->x = (uint16_t)slot;
+                c->y = slot >> 16;
                 if (src.chars[0] >= 0x1F000 && src.chars[0] <= 0x1FAFF) c->style |= 16;
             }
         }

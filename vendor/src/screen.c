@@ -1,5 +1,6 @@
 #include "vterm_internal.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -45,6 +46,7 @@ typedef struct {
   ScreenPen blank;
   int used;
   int valid;
+  uint64_t stamp;
 } RowTail;
 
 struct VTermScreen
@@ -52,7 +54,7 @@ struct VTermScreen
   // Physical row index follows order[] through full-width scrolls.
   // When valid, cells from used onward are blank with this pen.
   // shortcut: rows beyond 128 use full erase. Expand only for measured tall-screen workloads.
-  RowTail tail[128];
+  RowTail tail[VTERM_TRACKED_ROWS];
   VTerm *vt;
   VTermState *state;
 
@@ -90,8 +92,11 @@ struct VTermScreen
 static void touch_row(VTermScreen *s, int row, int end)
 {
   int i = s->order[row];
-  if(i < 128 && end > s->tail[i].used)
-    s->tail[i].used = end;
+  if(i < VTERM_TRACKED_ROWS) {
+    s->tail[i].stamp = 0;
+    if(end > s->tail[i].used)
+      s->tail[i].used = end;
+  }
 }
 
 static inline void clearcell(const VTermScreen *screen, ScreenCell *cell)
@@ -426,8 +431,9 @@ static int erase_internal(VTermRect rect, int selective, void *user)
       .dwl = info->doublewidth, .dhl = info->doubleheight,
     };
     int index = screen->order[row];
-    if(index < 128) {
+    if(index < VTERM_TRACKED_ROWS) {
       RowTail *tail = &screen->tail[index];
+      tail->stamp = 0;
       if(selective || end != screen->cols) {
         tail->valid = 0;
       } else {
@@ -630,6 +636,7 @@ static int settermprop(VTermProp prop, VTermValue *val, void *user)
       damagescreen(screen);
     break;
   case VTERM_PROP_REVERSE:
+    vterm_screen_invalidate_colors(screen);
     screen->global_reverse = val->boolean;
     damagescreen(screen);
     break;
@@ -988,7 +995,8 @@ static int setlineinfo(int row, const VTermLineInfo *newinfo, const VTermLineInf
 
   if(newinfo->doublewidth != oldinfo->doublewidth ||
      newinfo->doubleheight != oldinfo->doubleheight) {
-    if(screen->order[row] < 128) screen->tail[screen->order[row]].valid = 0;
+    if(screen->order[row] < VTERM_TRACKED_ROWS)
+      screen->tail[screen->order[row]] = (RowTail){0};
     for(int col = 0; col < screen->cols; col++) {
       ScreenCell *cell = getcell(screen, row, col);
       cell->pen.dwl = newinfo->doublewidth;
@@ -1178,11 +1186,30 @@ const void *vterm_screen_row(const VTermScreen *screen, int row)
   return getcell(screen, row, 0);
 }
 
+void vterm_screen_invalidate_colors(VTermScreen *screen)
+{
+  for(int i=0; i<VTERM_TRACKED_ROWS; i++)
+    screen->tail[i].stamp = 0;
+}
+
+uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical)
+{
+  if(row < 0 || row >= screen->rows || screen->order[row] >= VTERM_TRACKED_ROWS)
+    return 0;
+  *physical = screen->order[row];
+  RowTail *tail = &screen->tail[*physical];
+  // Assign on display, never per glyph. A renderer may outlive its original screen.
+  static atomic_uint_fast64_t next = 1;
+  if(!tail->stamp)
+    tail->stamp = atomic_fetch_add_explicit(&next, 1, memory_order_relaxed);
+  return tail->stamp;
+}
+
 int vterm_screen_blank_start(const VTermScreen *screen, int row)
 {
   if(row >= 0 && row < screen->rows) {
     int index = screen->order[row];
-    if(index < 128 && screen->tail[index].valid && screen->tail[index].used < screen->cols)
+    if(index < VTERM_TRACKED_ROWS && screen->tail[index].valid && screen->tail[index].used < screen->cols)
       return screen->tail[index].used;
   }
   return screen->cols;

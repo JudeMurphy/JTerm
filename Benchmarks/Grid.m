@@ -23,15 +23,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!renderer) return NSLog(@"%@",error), 1;
     renderer.fontName = @"Menlo";
     [renderer setFontSize:13 scale:1];
-    const char *labels[] = { "empty", "log", "dense", "color", "unicode", "history", "selection" };
+    const char *labels[] = { "empty", "log", "dense", "color", "unicode", "history", "selection",
+                             "edit", "scroll", "repaint" };
     int dimensions[][2] = { {24,80}, {48,164}, {92,240} };
-    for (int j=0; j<3; j++) for (int k=0; k<7; k++) @autoreleasepool {
+    for (int j=0; j<3; j++) for (int k=0; k<10; k++) @autoreleasepool {
         int rows=dimensions[j][0], cols=dimensions[j][1];
         Terminal t;
         terminalInit(&t,rows,cols);
         layer.drawableSize = CGSizeMake(renderer.cellSize.width*cols,renderer.cellSize.height*rows);
         char row[256];
-        for (int c=0; c<cols; c++) row[c] = '!' + c%88;
+        for (int c=0; c<=cols; c++) row[c] = '!' + c%88;
         for (int r=0; k && r<rows*(k==5 ? 2:1); r++) {
             if (r) feed(&t,"\r\n");
             if (k==3) feed(&t,"\033[38;5;82;48;5;17m");
@@ -46,7 +47,22 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSUInteger start = layer.draws;
         for (int i=0; i<4; i++) [renderer draw:&t offset:offset selection:selection focused:YES];
         uint64_t cpu=clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID), wall=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        for (int i=0; i<n; i++) [renderer draw:&t offset:offset selection:selection focused:YES];
+        for (int i=0; i<n; i++) {
+            // Include parsing in moving cases. Change the displayed text every frame.
+            if (k==7) feed(&t,i%2 ? "\rworking |\033[K" : "\rworking -\033[K");
+            if (k==8) {
+                feed(&t,"\r\n");
+                terminalFeed(&t,row+i%2,12+(i*7)%59);
+            }
+            if (k==9) {
+                feed(&t,"\033[H");
+                for (int r=0; r<rows; r++) {
+                    if (r) feed(&t,"\r\n");
+                    terminalFeed(&t,row+i%2,cols);
+                }
+            }
+            [renderer draw:&t offset:offset selection:selection focused:YES];
+        }
         wall=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-wall;
         cpu=clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)-cpu;
         assert(layer.draws-start == n+4);

@@ -3,8 +3,13 @@
 #import <Metal/Metal.h>
 
 static size_t visits;
+static BOOL forceFull;
 #define terminalCell(...) (visits++, terminalCell(__VA_ARGS__))
+#define vterm_screen_row_stamp(...) (forceFull ? 0 : vterm_screen_row_stamp(__VA_ARGS__))
+#define vterm_screen_blank_start(...) (forceFull ? INT_MAX : vterm_screen_blank_start(__VA_ARGS__))
 #import "../Renderer.m"
+#undef vterm_screen_blank_start
+#undef vterm_screen_row_stamp
 #undef terminalCell
 
 static id<CAMetalDrawable> last;
@@ -29,6 +34,29 @@ static uint32_t *pixels(Renderer *renderer) {
     [cmd waitUntilCompleted];
     assert(cmd.status == MTLCommandBufferStatusCompleted);
     return buffer.contents;
+}
+
+static size_t compareSelection(Renderer *renderer, Renderer *full, Terminal *t, int offset, BOOL focus,
+                               NSRange selection) {
+    @autoreleasepool {
+        visits = 0;
+        [renderer draw:t offset:offset selection:selection focused:focus];
+        size_t work = visits;
+        NSUInteger length = last.texture.width * last.texture.height * 4;
+        assert(length);
+        NSData *actual = [NSData dataWithBytes:pixels(renderer) length:length];
+        forceFull = YES;
+        [full draw:t offset:offset selection:selection focused:focus];
+        forceFull = NO;
+        assert(visits-work == (size_t)t->rows*t->cols);
+        assert(length == last.texture.width * last.texture.height * 4);
+        assert(!memcmp(actual.bytes,pixels(full),length));
+        return work;
+    }
+}
+
+static size_t compareFrame(Renderer *renderer, Renderer *full, Terminal *t, int offset, BOOL focus) {
+    return compareSelection(renderer,full,t,offset,focus,NSMakeRange(0,0));
 }
 
 int main(void) { @autoreleasepool {
@@ -84,4 +112,54 @@ int main(void) { @autoreleasepool {
     terminalFree(&t);
     if (visits > 14) return fprintf(stderr,"Revisited erased cells: %zu reads, expected at most 14\n",visits),1;
     puts("Erased row colors, cursor and cell count passed");
+
+    Renderer *full = [[Renderer alloc] initWithLayer:layer error:&error];
+    assert(full);
+    full.fontName = renderer.fontName;
+    [full setFontSize:13 scale:1];
+    terminalInit(&t,4,10);
+    const char *lines = "0123456789\r\nabcdefghij\r\nABCDEFGHIJ\r\n0123456789";
+    terminalFeed(&t,lines,strlen(lines));
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&t,0,NO);
+    size_t same = compareFrame(renderer,full,&t,0,NO);
+    const char *next = "\r\nnew output";
+    terminalFeed(&t,next,strlen(next));
+    size_t scroll = compareFrame(renderer,full,&t,0,NO);
+    if (same || scroll > 10)
+        return fprintf(stderr,"Cell reads on identical frame: %zu, one-row scroll: %zu\n",same,scroll),1;
+    size_t selected = compareSelection(renderer,full,&t,0,NO,NSMakeRange(HistoryLimit*10+8,5));
+    if (selected > 20)
+        return fprintf(stderr,"Read %zu cells for a selection across two rows\n",selected),1;
+    // A second grid can have the same byte count but cover fewer rows.
+    Terminal wide;
+    terminalInit(&wide,2,20);
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&t,0,NO);
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&wide,0,NO);
+    compareFrame(renderer,full,&t,0,NO);
+    terminalFree(&wide);
+    const char *changes[] = {
+        "\033[2;2H\033[31mz", "\033[5 q\033[3;4H", "\033[?5h", "\033[?5l", "\033[2;2H\033[K",
+        "\033[3;1H\033[4h+\033[4l", "\033[?1049hother", "\033[?1049l", "\033[1;1H界🍏",
+        "\033[2;4r\033[4;1H\r\nscroll", "\033[r\033[1;1H\033[31mred"
+    };
+    for (size_t i=0; i<sizeof changes/sizeof *changes; i++) {
+        terminalFeed(&t,changes[i],strlen(changes[i]));
+        compareFrame(renderer,full,&t,0,YES);
+    }
+    VTermColor color;
+    vterm_color_rgb(&color,3,200,4);
+    vterm_state_set_palette_color(t.state,1,&color);
+    compareFrame(renderer,full,&t,0,NO);
+    t.background = 0x24384C;
+    t.foreground = 0xFFF888;
+    compareFrame(renderer,full,&t,0,NO);
+    compareSelection(renderer,full,&t,0,YES,NSMakeRange(HistoryLimit*10,20));
+    compareFrame(renderer,full,&t,1,YES);
+    compareFrame(renderer,full,&t,0,NO);
+    [renderer setFontSize:13 scale:1];
+    compareFrame(renderer,full,&t,0,NO);
+    terminalResize(&t,5,8);
+    compareFrame(renderer,full,&t,0,YES);
+    terminalFree(&t);
+    puts("Reused rows match full draws through edits, scrolling, palette changes and resize");
 }}

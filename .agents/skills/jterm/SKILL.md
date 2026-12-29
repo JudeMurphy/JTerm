@@ -87,7 +87,7 @@ For repeated reads, the runner discovers the installed library under the account
 
 ## Check rendering without a window
 
-Run `make test` for both parsers and the offscreen pixel checks. The reference binary accepts `--check` to leave out the throughput loop. Use `make bench` for both throughput runs. For [grid preparation](../../../docs/guide.md#offscreen-grid-preparation), build `.build/render/grid` and use `Benchmarks/grid.py` with the two binaries. Report CPU grid time separately from launch, GPU presentation and typing latency.
+Run `make test` for both parsers and the offscreen pixel checks. The reference binary accepts `--check` to leave out the throughput loop. Use `make bench` for both throughput runs. For [grid preparation](../../../docs/guide.md#offscreen-grid-preparation), build `.build/render/grid` and use `Benchmarks/grid.py` with the two binaries. Use the same `Benchmarks/Grid.m` on both sides. Check the one-line edit, scroll and repaint cases alongside static views. The driver reads all 30 bounded rows per process. Report grid time separately from launch, GPU presentation and typing latency.
 
 For concurrent tab performance, run `python3 -I bench/run.py --reader` under the shared CPU lease. It exercises real PTYs headlessly at 1, 10 and 30 sessions. Report parser delivery, process CPU and key echo separately. Keep MCP on its existing pipe. The terminal's adaptive read policy applies only to PTYs.
 

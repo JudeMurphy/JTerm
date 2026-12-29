@@ -39,6 +39,7 @@ typedef struct {
 size_t ascii_run(const char *, size_t);
 int vterm_put_ascii(VTermState *, const char *, size_t);
 int vterm_screen_resetpen(VTermState *);
+void vterm_screen_invalidate_colors(VTermScreen *);
 int vterm_put_run(VTermState *, const uint32_t *, int);
 bool vterm_utf8_ready(VTermEncodingInstance *);
 

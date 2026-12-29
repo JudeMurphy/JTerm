@@ -12,7 +12,8 @@ import time
 def run(binary, clients, repeats):
     command = [str(binary.resolve()), str(repeats)]
     if clients > 1:
-        command = ["jterm-jobs", "run", "--jobs", str(clients)] + command + ([":::"] + command) * (clients-1)
+        # Keep all 30 fixed-size rows per worker, even when 30 reports share the output budget.
+        command = ["jterm-jobs", "run", "--jobs", str(clients), "--limit", "0"] + command + ([":::"] + command) * (clients-1)
     start = time.perf_counter_ns()
     output = subprocess.check_output(command, text=True, timeout=60)
     elapsed = (time.perf_counter_ns()-start)/1e6
@@ -28,7 +29,7 @@ def run(binary, clients, repeats):
             peaks.append(int(line.split(",")[1])/2**20)
         elif not line.startswith("== "):
             raise ValueError("unexpected worker output")
-    if len(peaks) != clients or len(samples) != 21 or any(len(v) != clients for v in samples.values()):
+    if len(peaks) != clients or len(samples) != 30 or any(len(v) != clients for v in samples.values()):
         raise ValueError("incomplete grid run")
     return dict(group_ms=elapsed, peak_mib=median(peaks),
                 grid_us={key: list(map(median, zip(*v))) for key, v in samples.items()})

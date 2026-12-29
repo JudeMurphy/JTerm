@@ -136,6 +136,32 @@ fn persistent_worker_through_jbash() {
 }
 
 #[test]
+#[ignore = "set JUTILS_AGENT to the absolute path of a trusted local build"]
+fn grid_inspection_preserves_mcp_frames() {
+    fn inspect(command: &mut Command) -> String {
+        let mut child = command
+            .args(["--mcp", "--root", "."])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"grid","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"jutils_read","arguments":{"reads":[["head","-1","Benchmarks/Grid.m"],["rg","-nF","-m","1","VTERM_TRACKED_ROWS","Renderer.m"]]}}}
+"#).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    }
+    let worker = std::env::var_os("JUTILS_AGENT").unwrap();
+    let direct = inspect(Command::new(&worker).env_clear().env("LC_ALL", "C"));
+    assert_eq!(inspect(launcher().arg(worker)), direct);
+    assert_eq!(direct.lines().count(), 2);
+    assert!(direct.contains("Measure CPU grid assembly") && direct.contains("VTERM_TRACKED_ROWS"));
+}
+
+#[test]
 fn invalid_programs_never_fall_back_to_shell_or_path() {
     for (args, expected) in [
         (&[][..], 2),

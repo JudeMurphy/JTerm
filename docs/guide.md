@@ -169,34 +169,46 @@ Each session measured 101 idle cursor replies. Each p95 value is the median of t
 
 ### Offscreen grid preparation
 
-On December 28, 2026, we compared `2fa8bac` with the updated renderer on an M3 Ultra running macOS 27.0.1. The renderer reuses the first erased cell for the rest of a uniformly blank row suffix. It reads every cell in a selected view, a row with a visible cursor or a row without a known suffix. Default color checks run inside the drawing loop.
+JTerm tracks up to 128 physical screen rows. After a full-width scroll, most rows have moved without changing. The renderer can keep their prepared cells in a reusable Metal buffer or copy them from the previous buffer. Changed rows, visible cursors, selected rows, scrollback and untracked rows still go through cell conversion. Changes to the font atlas, grid width or colors invalidate prior results.
 
-[Grid.m](../Benchmarks/Grid.m) uses the real renderer and Metal buffers. After four warm-up draws, the timer measures CPU grid preparation up to the request for a drawable. The layer returns no drawable. GPU presentation and display latency are outside the measurement. The [paired driver](../Benchmarks/grid.py) shuffles the order and launches fresh processes. It reports time to final exit in milliseconds, median peak RSS in MiB and the median of per-process mean wall and CPU microseconds per grid. The 10- and 30-process runs use `jterm-jobs`.
+[Grid.m](../Benchmarks/Grid.m) measures the real renderer up to its request for a drawable. The layer supplies no drawable, so the test excludes GPU work and display latency. The last three cases also time the input that changes each frame. The other cases repeat a fixed view after four warm-up draws. The [earlier comparison](https://github.com/JudeMurphy/JTerm/blob/29d7fff/docs/guide.md#offscreen-grid-preparation) covered only fixed views.
 
-| 164 × 48 grid, one process | Before, µs | After, µs | Pairs faster |
-|---|---:|---:|---:|
-| Short log lines | 35.20 | 10.89 | 31/31 |
-| Colored log lines | 40.69 | 15.68 | 31/31 |
-| Unicode | 35.68 | 8.23 | 31/31 |
-| Full rows | 38.24 | 32.39 | 31/31 |
-| Text selected | 35.17 | 27.12 | 31/31 |
-| Scrollback | 67.57 | 61.01 | 31/31 |
-| Empty grid | 33.58 | 3.61 | 31/31 |
+We ran 31 randomized pairs on an M3 Ultra with macOS 27.0.1. Each value below is the median of per-process mean wall times, in microseconds. The one-process test used 300 repetitions scaled by grid area.
 
-At 10 and 30 clients the short log case took 11.15 and 11.11 µs, down from 35.62 and 35.66 µs. Across all 21 cases, elapsed time including startup went from 194.46 to 146.04 ms at 10 clients and 412.34 to 330.31 ms at 30. At 30, median peak RSS was a tie at 33.50 and 33.55 MiB. The single-client run used more repetitions, so compare each group with its own baseline.
+| 164 × 48 grid | `f971625` | With row reuse | Pairs faster |
+| --- | ---: | ---: | ---: |
+| Empty | 3.51 | 0.68 | 31/31 |
+| Short log lines | 10.74 | 0.68 | 31/31 |
+| Full rows | 31.89 | 0.79 | 31/31 |
+| Colored log lines | 15.49 | 0.75 | 31/31 |
+| Unicode | 8.23 | 0.68 | 31/31 |
+| Scrollback | 60.12 | 58.89 | 22/31 |
+| Text selected | 26.86 | 4.00 | 31/31 |
+| Edit one line | 10.94 | 0.73 | 31/31 |
+| Scroll one line | 11.43 | 2.99 | 31/31 |
+| Repaint every line | 38.00 | 36.84 | 23/31 |
 
-To repeat from the repository root, use a temporary source archive for the old build. This keeps the benchmark and build flags the same. The commands require a Metal device and an installed `jterm-jobs` on PATH. They open no windows.
+The largest fixed view, 240 × 92 cells of dense text, took 88.06 → 1.16 µs. Repainting every line and viewing scrollback showed little change. For the moving edit above, CPU time dropped from 10.94 to 0.74 µs.
+
+[The paired driver](../Benchmarks/grid.py) uses `jterm-jobs` at 10 and 30 processes. Each group runs all 30 cases with 200 repetitions scaled by grid area. Group elapsed time includes launch and exit. Peak RSS is the median per process within each group and then across groups.
+
+| Processes | Group elapsed, ms | Peak RSS, MiB | Faster groups |
+| ---: | ---: | ---: | ---: |
+| 10 | 188.85 → 143.64 | 33.99 → 33.52 | 23/31 |
+| 30 | 394.65 → 316.22 | 33.71 → 33.45 | 31/31 |
+
+To reproduce, compile the same benchmark against both versions. Run from the repository root on a Mac with Metal and an installed `jterm-jobs` on PATH. No window opens.
 
 ```sh
 prior=$(mktemp -d)
-git archive -o "$prior/base.tar" 2fa8bac
+git archive -o "$prior/base.tar" f971625
 tar -xf "$prior/base.tar" -C "$prior"
 cp Benchmarks/Grid.m "$prior/Benchmarks/"
-make -j4 -C "$prior" -f "$PWD/Makefile" .build/render/grid
-make -j4 .build/render/grid
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --seed 2846
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 10 --rounds 11 --repeats 200 --seed 3946
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 30 --rounds 11 --repeats 200 --seed 5946
+make -j3 -C "$prior" .build/render/grid
+make -j3 .build/render/grid
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --rounds 31 --repeats 300 --seed 291890
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 10 --rounds 31 --repeats 200 --seed 291891
+python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 30 --rounds 31 --repeats 200 --seed 291892
 ```
 
 ### Agent launch costs

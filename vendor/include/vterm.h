@@ -546,6 +546,9 @@ typedef struct {
 } VTermScreenCallbacks;
 
 const void *vterm_screen_row(const VTermScreen *screen, int row);
+enum { VTERM_TRACKED_ROWS = 128 };
+// Nonzero while the same physical row has the same contents and palette. Zero disables reuse.
+uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical);
 // First column of a uniformly erased suffix, or screen width if unknown.
 int vterm_screen_blank_start(const VTermScreen *screen, int row);
 const uint32_t *vterm_row_chars(const void *row, int col);
