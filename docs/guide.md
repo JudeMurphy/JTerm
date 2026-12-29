@@ -234,6 +234,24 @@ The driver runs `/usr/bin/true`, a shell script that checks `Engine.rs` and extr
 
 After one warm-up per route and width, the driver rotates launch order for 25 batches at one job and 10 at higher widths. System caches stay warm. Each batch spans the first launch through the last child’s exit and stdout collection. Every sample must return success and identical bytes. Rates divide completions by total batch wall time. p95 uses nearest rank. The driver uses `wait4` for CPU and peak resident memory of individual children. Busy cores divide charged CPU seconds by wall seconds. This excludes the driver’s own CPU time.
 
+### Simultaneous first reads
+
+Run [first_read.py](../bench/first_read.py) with two signed universal helpers, an eligible account and an installed JCore matching the running architecture. The first executable is from `943bb08`. Each session starts in a temporary directory. The driver waits for all runners to report ready, sends one `head -n 1` request per session and checks every job ID, status, byte and exit. The clock starts at the first request and stops at the last reply. It includes library discovery and loading but excludes runner startup and shutdown.
+
+```sh
+python3 -I bench/first_read.py /path/old-jobs /path/new-jobs --rounds 100 --seed 291836
+```
+
+M3 Ultra, macOS 27.0.1, JUtils `3f75621`. Each round ran both versions in random order. Failures count individual sessions reporting `JCore disabled`. Medians include only rounds where both versions completed every request.
+
+| Concurrent sessions | Reads per version | Failures before → after | Complete pairs | Median group ms before → after |
+|---:|---:|---:|---:|---:|
+| 1 | 100 | 0 → 0 | 100 | 1.96 → 1.98 |
+| 10 | 1,000 | 2 → 0 | 98 | 3.65 → 3.68 |
+| 30 | 3,000 | 9 → 0 | 91 | 7.34 → 7.31 |
+
+This measures reliability during concurrent first reads. The timing differences are small. Reuse a session for repeated reads. With an approved MCP connection, send independent reads in one `jutils_read` call. Do not replay a batch containing programs when a read fails.
+
 ### Background job throughput
 
 ![JTerm at 100 requests. 8.70× vs macOS head. Runner + JCore 48,612 per second, macOS head 5,584 per second, Runner + head 5,263 per second.](images/scale.svg)

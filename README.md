@@ -89,6 +89,8 @@ Set `--jobs N` once, before or after `run` or `sh`, to limit concurrency to 1–
 
 With one 16 MiB job and `--limit 0`, peak RSS fell from **36.63 to 20.61 MiB** and median time from **7.15 to 6.19 ms**. With 10 and 30 clients the medians went from 21.55 to 20.06 ms and 56.99 to 55.39 ms. A direct macOS `cat` took 2.43 ms for one client and Bash took 5.01 ms. Both skip ordered capture and status reporting. Small 4 KiB reports tied. [Method and scope](docs/guide.md#uncapped-job-output)
 
+In [4,100 fresh sessions](docs/guide.md#simultaneous-first-reads) at widths 1, 10 and 30, **11 first reads failed before this change and none failed after it**. Successful reads took about the same time. JTerm now rechecks the same open library file if macOS temporarily rejects it.
+
 For live output, cancellation or dependencies, reuse a private [JSON session](Tools/Jobs/README.md#session-contract) within one task, project and permission scope. With JCore installed, try these requests from the JTerm checkout.
 
 ```sh
