@@ -46,6 +46,8 @@ For repeated reads when the integration requires JTerm, pass the absolute path t
 
 Match the reply by `id`, keep stderr separate, close stdin and wait when finished. For the equivalent `jutils_read` MCP call, pass only the `reads` field. JUtils MCP cannot launch jobs.
 
+For large logs, use `["preview","rg","200","-n","tail","5","error|warning","build.log"]` in the JCore reads array. This returns up to 200 bytes per hit in file order. The reader still checks the entire file. Check each status and decode `out_hex` when a byte limit splits a character.
+
 ## Run several commands in one call
 
 ```sh

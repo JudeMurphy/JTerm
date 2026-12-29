@@ -26,7 +26,7 @@ The [installer](https://github.com/JudeMurphy/JUtils/blob/main/scripts/install-a
 
 ## For AI agents
 
-Use [jterm-jobs](Tools/Jobs/README.md) for parallel commands and a [JCore session](Tools/Jobs/README.md#in-process-reads) for repeated reads.
+Use [jterm-jobs](Tools/Jobs/README.md) for parallel commands and a [JCore session](Tools/Jobs/README.md#in-process-reads) for repeated reads. For large logs, [request the last five matching lines](.agents/skills/jterm/SKILL.md#launch-a-program-without-a-window).
 
 JTerm uses your permissions. JUtils MCP provides read-only access. Use [Codex project settings](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) or run this in the approved project for Claude Code.
 
