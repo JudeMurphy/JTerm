@@ -148,7 +148,7 @@ fn grid_inspection_preserves_mcp_frames() {
             .unwrap();
         child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"grid","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"jutils_read","arguments":{"reads":[["head","-1","Benchmarks/Grid.m"],["rg","-nF","-m","1","VTERM_TRACKED_ROWS","Renderer.m"],["head","-1","Benchmarks/rows.py"],["rg","-nF","-m","1","history-step","Benchmarks/grid.py"],["rg","-nF","-m","1","sb_pushpacked_prefix","Terminal.c"],["rg","-n","-m","2","shortHistory|mixedHistory","Tests.c"]]}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"jutils_read","arguments":{"reads":[["head","-1","Benchmarks/Grid.m"],["rg","-nF","-m","1","VTERM_TRACKED_ROWS","Renderer.m"],["head","-1","Benchmarks/rows.py"],["rg","-nF","-m","1","history-step","Benchmarks/grid.py"],["rg","-nF","-m","1","sb_pushpacked_prefix","Terminal.c"],["rg","-n","-m","2","shortHistory|mixedHistory","Tests.c"],["preview","rg","80","-n","-m","2","reserveRefill|quietUntil","Session.m"],["preview","rg","80","-n","-m","1","maxReaders","bench/Reader.m"]]}}}
 "#).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success() && output.stderr.is_empty());
@@ -162,7 +162,9 @@ fn grid_inspection_preserves_mcp_frames() {
     assert!(direct.contains("Compare two Parser.c builds") && direct.contains("history-step"));
     assert!(direct.contains("sb_pushpacked_prefix=pushPacked"));
     assert!(direct.contains("void shortHistory") && direct.contains("void mixedHistory"));
-    assert_eq!(direct.matches(r#"\"status\":0"#).count(), 6);
+    assert!(direct.contains("reserveRefill") && direct.contains("quietUntil"));
+    assert!(direct.contains("maxReaders = 40"));
+    assert_eq!(direct.matches(r#"\"status\":0"#).count(), 8);
 }
 
 #[test]

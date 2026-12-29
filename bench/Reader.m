@@ -16,15 +16,17 @@ static void echoChild(void){
 #define execl(...) echoChild()
 #import "Session.m"
 static U stamp(void){return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
-static int count,left,phase,k;
-static U start,cpuStart,keys[30];
+enum { maxReaders = 40 };
+static int count,opened,left,phase,k,pressed;
+static BOOL mixed;
+static U start,cpuStart,keys[maxReaders];
 @interface Reader:Session
 @property int idx;
 @property size_t received;
 @end
-static Reader *all[30];
+static Reader *all[maxReaders];
 static void next(void){
- int c=getchar();if(c==EOF){for(int i=0;i<count;i++)[all[i] close];exit(0);}
+ int c=getchar();if(c==EOF){for(int i=0;i<opened;i++)[all[i] close];exit(0);}
  k=c-'0';assert(k>=0&&k<6);phase=1;left=count;
  for(int i=0;i<count;i++){Reader*r=all[i];Terminal*t=r.terminal;terminalFree(t);terminalInit(t,24,80);vterm_output_set_callback(t->vt,output,(__bridge void*)r);r.received=0;}
  for(int i=0;i<count;i++){keys[i]=stamp();[all[i] send:@"X"];}
@@ -32,7 +34,9 @@ static void next(void){
 static void request(void){
  phase=2;left=count;NSString*s=@[@"0",@"1",@"2",@"3",@"4",@"5"][k];
  cpuStart=clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);start=stamp();
- for(int i=0;i<count;i++)[all[i] send:s];
+ int writers=mixed?count-1:count;
+ for(int i=0;i<writers;i++)[all[i] send:s];
+ if(mixed){pressed=0;keys[0]=stamp();[all[count-1] send:@"X"];}
 }
 @implementation Reader
 -(void)consume:(NSData*)chunk eof:(BOOL)eof{
@@ -41,10 +45,18 @@ static void request(void){
  if(phase==1){
  assert(chunk.length==1&&terminalCell(self.terminal,0,0).chars[0]=='X');keys[self.idx]=stamp()-keys[self.idx];
  if(!--left)dispatch_async(dispatch_get_main_queue(),^{request();});return;}
- assert(self.received+chunk.length<=sizes[k]);
- assert(memcmp(chunk.bytes,payload[k]+self.received,chunk.length)==0);
- self.received+=chunk.length;
- if(self.received<sizes[k]||--left)return;
+ if(mixed&&self.idx==count-1){
+  // Time one key at a time while the other tabs are producing output.
+  assert(chunk.length==1&&terminalCell(self.terminal,0,pressed+1).chars[0]=='X');
+  keys[pressed]=stamp()-keys[pressed];
+  if(++pressed<count){keys[pressed]=stamp();[self send:@"X"];return;}
+ }else{
+  assert(self.received+chunk.length<=sizes[k]);
+  assert(memcmp(chunk.bytes,payload[k]+self.received,chunk.length)==0);
+  self.received+=chunk.length;
+  if(self.received<sizes[k])return;
+ }
+ if(--left)return;
  U wall=stamp()-start, cpu=clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)-cpuStart;
  struct rusage r;getrusage(RUSAGE_SELF,&r);printf("%llu %llu %ld",wall,cpu,r.ru_maxrss);
  for(int i=0;i<count;i++)printf(" %llu",keys[i]);
@@ -53,8 +65,18 @@ static void request(void){
 }
 @end
 int main(int argc,char**argv){@autoreleasepool{
- count=left=atoi(argv[1]);assert(count==1||count==8||count==10||count==30);
+ assert(argc==2||argc==3);
+ const char *mode=argc==3?argv[2]:"bulk";
+ mixed=!strcmp(mode,"mixed");
+ BOOL idle=!strcmp(mode,"idle"), synthetic=mixed||!strcmp(mode,"size");
+ assert(synthetic||idle||!strcmp(mode,"bulk"));
+ count=atoi(argv[1]);opened=left=idle?30:count;
+ assert(count>=(mixed?2:1)&&count<=opened&&opened<=maxReaders);
  for(int i=0;i<6;i++){FILE*f=fopen((const char*[]){"rec/less","rec/vim","rec/top","rec/git","rec/help","rec/json"}[i],"r");assert(f);sizes[i]=fread(payload[i],1,sizeof payload[i],f);assert(sizes[i]&&feof(f));fclose(f);}
- for(int i=0;i<count;i++){NSError*e=nil;all[i]=[[Reader alloc]initWithRows:24 cols:80 directory:nil view:nil error:&e];assert(all[i]);all[i].idx=i;}
+ if(synthetic){
+  const size_t lengths[]={1024,1025,8192,65536,131072};
+  for(int i=0;i<5;i++){sizes[i]=lengths[i];memset(payload[i],'A',sizes[i]);}
+ }
+ for(int i=0;i<opened;i++){NSError*e=nil;all[i]=[[Reader alloc]initWithRows:24 cols:80 directory:nil view:nil error:&e];assert(all[i]);all[i].idx=i;}
  dispatch_main();
 }}

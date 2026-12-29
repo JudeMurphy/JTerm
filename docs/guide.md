@@ -498,7 +498,7 @@ Follow a line of output from the shell to the screen.
 
 | Stage | Implementation |
 | --- | --- |
-| [Read from the shell](../Session.m) | A background reader gathers up to 64 KiB while the main thread parses earlier output. At most four chunks can wait for processing. Short replies go straight to the main queue. |
+| [Read from the shell](../Session.m) | Two serial queues read the PTYs. A worker handles continuing streams and blocking refills on busy queues so a new tab can respond immediately. At most two readers wait for more data. Idle tabs hold no extra wait descriptors. Each tab can have four chunks queued and one in flight. Only that reader pauses when its slots fill. |
 | [Scan printable text](../Engine.rs) | Rust checks 16 bytes at once and stops at control bytes, DEL or non-ASCII input. Rust also identifies complete, independent rows for deferred decoding and converts plain history rows directly to UTF-16. |
 | [Update the screen](../vendor/src/screen.c) | Eligible ASCII runs share a style and one damage rectangle. A full-screen upward scroll on the primary screen advances a row index, avoiding a copy of every visible row. |
 | [Keep history](../Terminal.c) | During bulk output, self-contained rows that scroll past the screen within a single batch can stay encoded until a search, resize or scroll needs them. Cursor motion, wrapping and complex control sequences use the regular parser. |

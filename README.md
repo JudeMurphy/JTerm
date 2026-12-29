@@ -110,21 +110,28 @@ Run a single command directly. For several short file reads, use one [JUtils](ht
 
 ## Concurrent terminal output
 
-When five PTY readers each have at least 8 KiB buffered and need more input, JTerm lets macOS wake the readers for the next millisecond. This gives the writers more CPU time. An idle tab never counts toward the threshold.
+JTerm drains ready output on two serial queues. At most two readers wait for another piece. If a third tries, readers switch to immediate delivery for a millisecond. A continuing stream can wait on a worker while a new neighbor accepts keys. A slow consumer pauses only its own tab. Each reader can queue four chunks and hold one more. Idle tabs need no extra wait descriptors.
 
-For the compact row change alone, we compared `8d04494` to this build. Median milliseconds from 100 randomized pairs on the M3 Ultra with macOS 27.0.1 follow. Wall time ends after delivery through the parser and excludes drawing. CPU measures the terminal process across all its threads.
+On an M3 Ultra running macOS 27.0.1, 30 PTYs printing JSON finished **4.28× faster** and used **92.1% less terminal CPU time** than [f993f56](https://github.com/JudeMurphy/JTerm/commit/f993f566a7d85699b7712ed7e540399b25b92d9c). All 100 pairs favored the new reader on both measures. The 95th percentile fell from 60.11 to 17.53 ms.
 
-|Replay|1 PTY wall|10 PTYs wall|30 PTYs wall|30 PTYs CPU|
+These are medians in milliseconds over 100 randomized pairs per case, old → new. Wall time runs from requesting output through parsing and checking every byte. CPU covers all terminal threads and excludes the writers. This headless test omits drawing, process startup, `jterm-jobs` and MCP.
+
+|Recording per tab|1 PTY wall|10 PTYs wall|30 PTYs wall|30 PTYs CPU|
 |---|---:|---:|---:|---:|
-|less|0.243 → 0.209|4.56 → 4.54|19.54 → 19.35|120.4 → 119.9|
-|vim|0.301 → 0.255|6.11 → 6.08|26.58 → 26.51|171.4 → 165.0|
-|100 KB JSON|0.360 → 0.311|9.06 → 8.95|39.30 → 38.98|250.4 → 241.6|
+|less|0.290 → 0.301|5.38 → 2.23|23.49 → 5.94|156.18 → 15.59|
+|vim|0.397 → 0.450|7.27 → 3.02|31.96 → 8.07|206.31 → 21.15|
+|Git-style log|0.057 → 0.056|0.66 → 0.38|2.42 → 1.02|9.27 → 2.45|
+|Help screen|0.047 → 0.045|0.43 → 0.29|1.61 → 0.78|5.81 → 1.82|
+|Short status updates|0.019 → 0.018|0.09 → 0.08|0.24 → 0.22|0.63 → 0.43|
+|100,004-byte JSON|0.562 → 0.612|10.60 → 4.12|48.35 → 11.29|377.04 → 29.62|
 
-A single PTY improved in 94, 95 and 89 pairs respectively. At 30 PTYs we saw little change in delivery or key echo. CPU varied across runs. Another 100 pairs with the universal parser libraries gave 114.2 → 124.2 ms of CPU for 30 less sessions, with 52 wins. These figures cover terminal tabs. Headless jobs and MCP use separate transports.
+With 39 JSON writers, the 40th tab echoed its first key in 2.09 → 0.18 ms. Across all keys the 95th percentile fell from 3.48 to 0.28 ms. For 1,025-byte writes that percentile barely moved (41.75 → 41.79 µs). One tab repeatedly printing exactly 1 KiB went from 1.286 to 0.023 ms. The first reply can still wait 1 ms. JTerm remembers which sizes timed out for up to one second.
 
-Run `python3 -I bench/run.py --reader 8d04494` from a full clone using Python 3.11 or newer. Supply only a trusted commit. The runner compiles each revision's own Rust engine and checks echoed keys, every byte, cursor positions and history lengths. With no commit, `--reader` still compares to [4468766](https://github.com/JudeMurphy/JTerm/commit/44687668368272e44e4faa5e2e0201e473c7b5ab). The [earlier results](https://github.com/JudeMurphy/JTerm/blob/8d04494/README.md#concurrent-terminal-output) cover the change to how PTY readers share CPU time.
+Median delivery improved in 44 of 52 cases. One active tab was slower on less, Vim and JSON in the table. In a separate 140-pair run Vim took 275 → 268 µs and JSON took 345 → 347 µs. With two active JSON tabs and 28 idle, the main comparison measured 0.526 → 0.542 ms. A single active tab has no consistent throughput win.
 
-An earlier 60-pair control removed all refill waits from the same engine, leaving macOS dispatch to schedule every read. For 100 KB JSON the adaptive reader took 0.38 vs 0.76 ms with one PTY. Immediate delivery still led with ten (7.49 vs 8.96 ms) and thirty (35.36 vs 36.86 ms). This is a comparison of reader policies inside JTerm.
+In a separate 60-pair control, macOS dispatch with no refill waits took 37.68 ms for 30 JSON writers versus 10.92 ms here. For a single repeated 1 KiB reply, immediate delivery led 15.44 to 23.56 µs in 100 pairs. Using the same reader with libghostty-vt 1.1.0 for 100 pairs, the library led by 1–3% at 30 tabs for less, Vim and JSON. JTerm led on the other three 30-tab recordings and all six single-tab recordings. These controls compare reader policies and parser libraries, with no GUI.
+
+Run `python3 -I bench/run.py --reader f993f56` in a full clone with Python 3.11 or newer. Supply only a trusted commit. Each side builds its own Rust engine. The runner checks bytes, echoed keys, cursor positions and history lengths. With no commit, `--reader` compares to [4468766](https://github.com/JudeMurphy/JTerm/commit/44687668368272e44e4faa5e2e0201e473c7b5ab). See the [earlier compact row results](https://github.com/JudeMurphy/JTerm/blob/f993f566a7d85699b7712ed7e540399b25b92d9c/README.md#concurrent-terminal-output).
 
 ## Rust, C and Blood
 

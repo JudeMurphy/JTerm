@@ -76,14 +76,16 @@ def blood(tmp, archives, source):
     return sandbox
 
 
-def readers(arms, jobs, cases, pairs, detail=False):
+def readers(arms, jobs, cases, pairs, detail=False, mode="bulk"):
+    labels = ["1KiB", "1025B", "8KiB", "64KiB", "128KiB", "json"] if mode in ("size", "mixed") else names
+
     def line(p):
         if not select.select([p.stdout], [], [], 40)[0]:
             raise TimeoutError("reader")
         return p.stdout.readline()
 
     with contextlib.ExitStack() as stack:
-        ps = [stack.enter_context(sp.Popen(["./"+a+"-reader", str(jobs)],
+        ps = [stack.enter_context(sp.Popen(["./"+a+"-reader", str(jobs), mode],
               stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)) for a in arms]
         for p in ps:
             if line(p) != b"ready\n":
@@ -111,12 +113,15 @@ def readers(arms, jobs, cases, pairs, detail=False):
             def metrics(side):
                 wall = sorted(r[0] for r in side)
                 return (round(st.median(wall)/1e6, 5), round(wall[(95*pairs-1)//100]/1e6, 5))
-            print(names[k], jobs, *map(metrics, pair))
+            print(mode, labels[k], jobs, *map(metrics, pair))
             if detail:
                 for label, side in zip(arms, pair):
                     cpu = st.median(r[1] for r in side) / 1e6
-                    keys = st.median(t for r in side for t in r[3:3+jobs]) / 1e3
-                    print(f"  {label} CPU {cpu:.4f} ms, key echo {keys:.2f} us")
+                    keys = sorted(t for r in side for t in r[3:3+jobs])
+                    p95 = keys[(95*len(keys)-1)//100] / 1e3
+                    first = f", first {st.median(r[3] for r in side)/1e3:.2f} us" if mode == "mixed" else ""
+                    print(f"  {label} CPU {cpu:.4f} ms, peak {max(r[2] for r in side)/2**20:.2f} MiB, "
+                          f"key echo {st.median(keys)/1e3:.2f} us, p95 {p95:.2f} us{first}")
                 print("  trial wins (wall, CPU)", *(sum(b[i] < a[i] for a, b in zip(*pair)) for i in (0, 1)))
 
 
@@ -184,8 +189,14 @@ def main():
             engine(ROOT)
             compile_core("trial", ROOT, ROOT/"vendor/src/screen.c", feed=False)
             print(f"PTY wall (median, p95) ms: {revision} / trial, 100 pairs, median CPU and key echo")
-            for n in (1, 10, 30):
-                readers(["base", "trial"], n, range(6), 100, detail=True)
+            for mode, counts, cases in (
+                ("bulk", (1, 10, 30), range(6)),
+                ("idle", (1, 2), (3, 4, 5)),
+                ("size", (1, 3), range(6)),
+                ("mixed", (3, 10, 30, 40), (0, 1, 2, 5)),
+            ):
+                for n in counts:
+                    readers(["base", "trial"], n, cases, 100, detail=True, mode=mode)
             return
 
         # Only the two original revisions have interchangeable screen implementations.

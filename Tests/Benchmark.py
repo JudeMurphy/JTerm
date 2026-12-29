@@ -20,7 +20,7 @@ def chdir(folder):
         os.chdir(previous)
 
 
-def builds(*options):
+def builds(*options, profiles=None):
     main = runpy.run_path("bench/run.py")["main"]
     sources = {Path.cwd(): "working"}
     built = {}
@@ -39,7 +39,11 @@ def builds(*options):
     def skip(*a, **kw):
         pass
 
-    main.__globals__.update(run=record, readers=skip, feeds=skip, print=skip,
+    def readers(arms, jobs, cases, pairs, detail=False, mode="bulk"):
+        if profiles is not None:
+            profiles[mode, jobs] = (tuple(cases), pairs)
+
+    main.__globals__.update(run=record, readers=readers, feeds=skip, print=skip,
                             contextlib=SimpleNamespace(chdir=chdir))
     with patch.object(sys, "argv", ["bench/run.py", *options]):
         main()
@@ -77,7 +81,14 @@ class Benchmark(unittest.TestCase):
                 feeds(["a", "b"], "example")
 
     def test_reader_links_its_own_engine(self):
-        pair = builds("--reader")
+        profiles = {}
+        pair = builds("--reader", profiles=profiles)
+        for jobs in (1, 10, 30):
+            self.assertEqual(profiles["bulk", jobs], (tuple(range(6)), 100))
+        self.assertEqual(profiles["idle", 1], ((3, 4, 5), 100))
+        self.assertEqual(profiles["size", 1], (tuple(range(6)), 100))
+        for jobs in (3, 10, 30, 40):
+            self.assertEqual(profiles["mixed", jobs], ((0, 1, 2, 5), 100))
         self.assertEqual(pair["base-reader"], ("4468766",)*3)
         self.assertEqual(pair["trial-reader"], ("working",)*3)
         self.assertEqual(len(pair), 2)

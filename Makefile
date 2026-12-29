@@ -104,6 +104,10 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) -fobjc-arc $(CORE) $< -framework Cocoa -o $@
 
+.build/pressure-test: Tests/ReadPressure.m Session.m $(CORE) $(HEADERS)
+	mkdir -p .build
+	$(CC) $(FLAGS) -fobjc-arc $(CORE) $< -framework Cocoa -o $@
+
 .build/render/Grid.metal: Grid.metal
 	mkdir -p .build/render
 	cp $< $@
@@ -121,12 +125,13 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 	mkdir -p .build
 	$(CC) $(FLAGS) -DM4TERM_REFERENCE $(CORE) Tests.c -o $@
 
-test: .build/test .build/reference .build/reader-test .build/render/test .build/render/typing .build/compare-test test-agent test-jobs
+test: .build/test .build/reference .build/reader-test .build/pressure-test .build/render/test .build/render/typing .build/compare-test test-agent test-jobs
 	python3 -I Tests/Publish.py
 	python3 -I Tests/Benchmark.py
 	.build/reference --check
 	.build/test
 	.build/reader-test
+	.build/pressure-test
 	.build/render/test
 	.build/render/typing
 	.build/compare-test

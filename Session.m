@@ -8,9 +8,121 @@
 #include <util.h>
 #include <unistd.h>
 
-// Scheduling hints only. Neither value transfers session data between queues.
-static atomic_uint activeReaders;
+// Keep nonblocking PTY drains on two serial queues. The count only selects
+// whether a refill wait must leave the queue free for a different terminal.
+typedef struct {
+    dispatch_queue_t queue;
+    atomic_uint sessions;
+    // Only accessed on this serial queue.
+    int previous;
+    unsigned long long sharedUntil;
+} ReaderQueue;
+
+static ReaderQueue *attachReader(void) {
+    static ReaderQueue queues[2];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0);
+        for (int i = 0; i < 2; i++)
+            queues[i].queue = dispatch_queue_create("local.jterm.reader",attr);
+    });
+    unsigned first = atomic_load_explicit(&queues[0].sessions,memory_order_relaxed);
+    unsigned second = atomic_load_explicit(&queues[1].sessions,memory_order_relaxed);
+    ReaderQueue *reader = &queues[first > second];
+    atomic_fetch_add_explicit(&reader->sessions,1,memory_order_relaxed);
+    return reader;
+}
+
+static atomic_uint refillWorkers;
 static atomic_ullong directUntil;
+
+// A third concurrent refill can starve writers. Drain directly for one interval.
+static bool reserveRefill(unsigned long long now) {
+    if (now < atomic_load_explicit(&directUntil,memory_order_relaxed)) return false;
+    if (atomic_fetch_add_explicit(&refillWorkers,1,memory_order_relaxed) < 2) return true;
+    atomic_fetch_sub_explicit(&refillWorkers,1,memory_order_relaxed);
+    atomic_store_explicit(&directUntil,now+1000000,memory_order_relaxed);
+    return false;
+}
+
+typedef enum { DrainAvailable, DrainBrief, DrainBatch } Drain;
+typedef struct {
+    unsigned long long quietUntil, timedOut;
+    BOOL continuation;
+} ReadState;
+
+// A queue is needed only for a blocking refill, never for idle tabs or key echoes.
+static int refillQueue(int fd) {
+    int queue = kqueue();
+    if (queue < 0) return -1;
+    struct kevent readable;
+    EV_SET(&readable,fd,EVFILT_READ,EV_ADD|EV_CLEAR,0,0,NULL);
+    if (kevent(queue,&readable,1,NULL,0,NULL) >= 0) return queue;
+    close(queue);
+    return -1;
+}
+
+enum { BatchSize = 65536 };
+static size_t readPTY(int fd, char *bytes, Drain mode, ReadState *state, BOOL *eof) {
+    size_t capacity = mode == DrainBrief ? 8192 : BatchSize;
+    size_t used = 0;
+    int retries = 0, arrivals = -1;
+    unsigned long long until = 0;
+    while (used < capacity) {
+        ssize_t n = read(fd,bytes+used,capacity-used);
+        if (n > 0) {
+            used += n;
+            if (mode == DrainAvailable) break;
+            retries = 0;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0 || errno != EAGAIN) { *eof = YES; break; }
+        // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
+        if (!used || used%1024) break;
+        if (!retries && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) <
+                atomic_load_explicit(&directUntil,memory_order_relaxed)) break;
+        // Remember empty waits at each 1 KiB boundary below 64 KiB.
+        _Static_assert(BatchSize <= 64*1024, "one timeout bit per KiB");
+        unsigned long long bit = 1ULL << (used / 1024);
+        if (retries == 24 && (mode == DrainBrief ||
+                (!state->continuation && (state->timedOut & bit) &&
+                 clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < state->quietUntil))) break;
+        if (++retries <= 48) {
+            for (int i=0; i<32; i++) {
+#if defined(__arm64__)
+                __builtin_arm_yield();
+#elif defined(__x86_64__)
+                __builtin_ia32_pause();
+#endif
+            }
+            continue;
+        }
+
+        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now < state->quietUntil && (state->timedOut & bit)) break;
+        // Allow up to 1 ms per slow refill and 4 ms per batch.
+        if (!until) until = now+4000000;
+        if (now >= until) break;
+        if (arrivals < 0 && (arrivals = refillQueue(fd)) < 0) break;
+        struct kevent event;
+        struct timespec limit = {.tv_nsec=MIN(1000000,until-now)};
+        int ready = kevent(arrivals,NULL,0,&event,1,&limit);
+        if (!ready && limit.tv_nsec == 1000000) {
+            if (now >= state->quietUntil) {
+                state->quietUntil = now+1000000000;
+                state->timedOut = 0;
+            }
+            state->timedOut |= bit;
+        }
+        if (ready <= 0) break;
+        retries = 0;
+    }
+    if (arrivals >= 0) close(arrivals);
+    if (used) state->continuation = used%1024 == 0;
+    return used;
+}
 
 @implementation Session {
     Terminal _term;
@@ -78,74 +190,56 @@ static atomic_ullong directUntil;
     }
     _fd = master;
     __weak Session *weak = self;
-    // A source serializes its handlers. Keep parsing and all view access on the main thread.
-    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
+    ReaderQueue *reader = attachReader();
     dispatch_semaphore_t slots = dispatch_semaphore_create(4);
-    // Without a queue the wait fails at once and the bytes go out as they are.
-    int arrivals = kqueue();
-    struct kevent readable;
-    EV_SET(&readable,master,EVFILT_READ,EV_ADD|EV_CLEAR,0,0,NULL);
-    kevent(arrivals,&readable,1,NULL,0,NULL);
-    _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,master,0,queue);
-    dispatch_source_set_event_handler(_reader, ^{
-        char bytes[65536];
-        size_t used = 0;
+    _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,master,0,reader->queue);
+    __weak dispatch_source_t weakReader = _reader;
+    // Each source runs one drain at a time, including when a worker takes over.
+    __block ReadState state = {0};
+    void (^deliver)(dispatch_source_t, Drain) = ^(dispatch_source_t source, Drain mode) {
+        char bytes[BatchSize];
         BOOL eof = NO;
-        int retries = 0;
-        unsigned long long until = 0;
-        unsigned readers = 0;
-        while (used < sizeof bytes) {
-            ssize_t n = read(master, bytes+used, sizeof bytes-used);
-            if (n > 0) { used += n; retries = 0; continue; }
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && errno == EAGAIN) {
-                // macOS delivers bulk output in 1 KiB pieces. Never wait on a short reply.
-                if (used && used%1024 == 0) {
-                    // Five simultaneous bulk drains can starve the PTY writers. For one
-                    // refill interval let dispatch wake readers instead of polling.
-                    if (!retries) {
-                        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-                        if (!readers && used >= 8192)
-                            readers = atomic_fetch_add_explicit(&activeReaders,1,memory_order_relaxed)+1;
-                        if (readers >= 5)
-                            atomic_store_explicit(&directUntil,now+1000000,memory_order_relaxed);
-                        if (now < atomic_load_explicit(&directUntil,memory_order_relaxed)) break;
-                    }
-                    if (++retries > 48) {
-                        // A busy Mac refills slower. Sleep for the next piece instead of waking the main thread for each one,
-                        // up to 1 ms for a piece and 4 ms for a batch.
-                        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-                        if (!until) until = now+4000000;
-                        if (now >= until) break;
-                        struct kevent event;
-                        struct timespec limit = {.tv_nsec=MIN(1000000,until-now)};
-                        if (kevent(arrivals,NULL,0,&event,1,&limit) <= 0) break;
-                        retries = 0;
-                        continue;
-                    }
-                    for (int i=0; i<32; i++) {
-#if defined(__arm64__)
-                        __builtin_arm_yield();
-#elif defined(__x86_64__)
-                        __builtin_ia32_pause();
-#endif
-                    }
-                    continue;
-                }
-            } else eof = YES;
-            break;
-        }
-        if (readers) atomic_fetch_sub_explicit(&activeReaders,1,memory_order_relaxed);
+        size_t used = readPTY(master,bytes,mode,&state,&eof);
         if (!used && !eof) return;
-        dispatch_semaphore_wait(slots,DISPATCH_TIME_FOREVER);
+        // EOF remains readable until close. Pause only this source while the main
+        // thread handles EOF or the fifth outstanding chunk.
+        dispatch_source_t stalled = (eof || dispatch_semaphore_wait(slots,DISPATCH_TIME_NOW)) ? source : nil;
+        if (stalled) dispatch_suspend(stalled);
         NSData *chunk = [[NSData alloc] initWithBytes:bytes length:used];
         dispatch_async(dispatch_get_main_queue(), ^{
             [weak consume:chunk eof:eof];
-            dispatch_semaphore_signal(slots);
+            if (stalled) dispatch_resume(stalled);
+            else dispatch_semaphore_signal(slots);
         });
+    };
+    dispatch_source_set_event_handler(_reader, ^{
+        dispatch_source_t source = weakReader;
+        if (!source) return;
+        BOOL alone = atomic_load_explicit(&reader->sessions,memory_order_relaxed) == 1;
+        unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (reader->previous != master) {
+            reader->previous = master;
+            reader->sharedUntil = now+1000000;
+        }
+        if (dispatch_source_get_data(source) < 1024 || !reserveRefill(now)) {
+            deliver(source,alone ? DrainBrief : DrainAvailable);
+        } else if (!state.continuation && (alone || now >= reader->sharedUntil)) {
+            // Keep the first burst local. Leave the queue free for tabs that open mid-stream.
+            deliver(source,alone ? DrainBatch : DrainBrief);
+            atomic_fetch_sub_explicit(&refillWorkers,1,memory_order_relaxed);
+        } else {
+            // Only this PTY pauses. Keep its descriptor open through the last read.
+            dispatch_suspend(source);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0), ^{
+                deliver(source,DrainBatch);
+                atomic_fetch_sub_explicit(&refillWorkers,1,memory_order_relaxed);
+                // Publish the worker's read state to the next handler and cancellation.
+                dispatch_async(reader->queue, ^{ dispatch_resume(source); });
+            });
+        }
     });
     dispatch_source_set_cancel_handler(_reader, ^{
-        if (arrivals >= 0) close(arrivals);
+        atomic_fetch_sub_explicit(&reader->sessions,1,memory_order_relaxed);
         close(master);
     });
     dispatch_activate(_reader);
