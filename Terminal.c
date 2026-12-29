@@ -1,5 +1,6 @@
 #include "Terminal.h"
 #include "vterm_internal.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,41 +39,161 @@ struct ScrollRow {
     VTermScreenCell cells[ScrollCols];
 };
 
-enum RowFormat { RawCells, EncodedText, PackedCells, WidePackedCells, WrappedText };
-enum { CellBytes = (VTERM_MAX_CHARS_PER_CELL+1)*sizeof(uint32_t) + 2*sizeof(VTermColor) };
+enum RowFormat { RawCells, EncodedText, PackedCells, WidePackedCells };
+enum { PenBytes = sizeof(uint32_t) + 2*sizeof(VTermColor),
+       CellBytes = VTERM_MAX_CHARS_PER_CELL*sizeof(uint32_t) + PenBytes };
 
-static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, enum RowFormat format) {
-    if (!t->limit) { t->scrolled++; return 1; }
-    if (!t->lines) {
-        t->lines = calloc(HistoryLimit, sizeof(Line));
-        if (!t->lines) return 0;
+// Append small records in scroll order. A retired page can serve the next
+// rows without copying any live history when line lengths change.
+struct RowPage {
+    unsigned used, live;
+    unsigned char bytes[4096 - 2*sizeof(unsigned)];
+};
+
+// Only expanded cells require word alignment. Encoded rows within a batch
+// may start on any byte, including after a resize pops the last row.
+static unsigned alignedEnd(unsigned end) {
+    return (end+3) & ~3u;
+}
+
+static void releaseLine(Terminal *t, Line *line, bool pop) {
+    if (!line->pageOffset) {
+        free(line->cells);
+        return;
     }
-    Line *line = &t->lines[t->head];
-    if (line->capacity < size) {
-        // Full-width text alternates with single-pen packed rows in the ring.
-        size_t capacity = size;
-        if (format == WrappedText && cols <= 512) capacity += CellBytes;
-        void *p = realloc(line->cells, capacity);
-        if (!p) return 0;
+    struct RowPage *page = (void *)((unsigned char *)line->cells - line->pageOffset);
+    if (pop) {
+        t->page = page;
+        page->used = alignedEnd(line->pageOffset);
+    }
+    if (!--page->live) {
+        if (t->page == page) t->page = NULL;
+        if (t->spare) free(page);
+        else t->spare = page;
+    }
+}
+
+static struct RowPage *appendPage(Terminal *t, size_t size) {
+    if (size > 512) return NULL;
+#ifdef M4TERM_TEST
+    if (t->failHistoryPages) return NULL;
+#endif
+    struct RowPage *page = t->page;
+    if (!page || page->used + size > sizeof *page) {
+        page = t->spare ? t->spare : malloc(sizeof *page);
+        if (!page) return NULL;
+        t->spare = NULL;
+        t->page = page;
+        page->used = offsetof(struct RowPage,bytes);
+        page->live = 0;
+    }
+    return page;
+}
+
+static void usePage(Terminal *t, Line *line, struct RowPage *page, unsigned at, unsigned size) {
+    if (line->cells) releaseLine(t,line,false);
+    line->pageOffset = at;
+    line->cells = (unsigned char *)page + at;
+    line->capacity = size;
+}
+
+static bool reserveLine(Terminal *t, Line *line, size_t size) {
+    struct RowPage *page = appendPage(t,size);
+    if (!page) {
+        if (!line->pageOffset && size <= line->capacity) return true;
+        void *p = realloc(line->pageOffset ? NULL : line->cells,size);
+        if (!p) return false;
+        if (line->pageOffset) releaseLine(t,line,false);
         line->cells = p;
-        line->capacity = capacity;
+        line->capacity = size > UINT32_MAX ? UINT32_MAX : size;
+        line->pageOffset = 0;
+        return true;
     }
+    page->live++;
+    usePage(t,line,page,page->used,size);
+    page->used = alignedEnd(page->used + size);
+    return true;
+}
+
+static bool ensureHistory(Terminal *t) {
+    if (!t->lines) t->lines = calloc(HistoryLimit, sizeof(Line));
+    return t->lines != NULL;
+}
+
+static inline void commitLine(Terminal *t, Line *line, int cols) {
     if (t->decoded == line) t->decoded = NULL;
     if (t->scrollRows) t->scrollRows[t->head % ScrollSlots].source = NULL;
     line->textCols = 0;
     line->missedSearch = 0;
     line->cols = cols;
-    line->encoded = (format == EncodedText || format == WrappedText) ? size : 0;
-    line->packed = format == PackedCells;
-    line->widePacked = format == WidePackedCells;
-    line->reverse = reverse;
-    memcpy(line->cells, cells, size);
     t->historyRevision++;
     t->head = (t->head + 1) % t->limit;
     t->scrolled++;
     if (t->history < t->limit) t->history++;
     if (t->offset && t->offset < t->history) t->offset++;
+}
+
+static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, enum RowFormat format, int used) {
+    if (!t->limit) { t->scrolled++; return 1; }
+    if (!ensureHistory(t)) return 0;
+    Line *line = &t->lines[t->head];
+    if (!reserveLine(t,line,size)) return 0;
+    line->encoded = format == EncodedText ? size : 0;
+    line->packed = format == PackedCells;
+    line->packedCols = used;
+    line->uniform = line->packed && size == used + PenBytes;
+    line->widePacked = format == WidePackedCells;
+    line->reverse = reverse;
+    vterm_copy_bytes(line->cells, cells, size);
+    commitLine(t,line,cols);
     return 1;
+}
+
+// Strip CRLF but retain the CR of an empty row. Zero denotes expanded cells.
+static inline size_t encodedBytes(size_t span) {
+    return span == 2 ? 1 : span-2;
+}
+
+// The scanner already found every boundary. Copy a contiguous group once.
+static void saveBatch(Terminal *t, const char *data, size_t count, const size_t *offsets) {
+    if (!t->limit) { t->scrolled += count; return; }
+    if (!ensureHistory(t)) return;
+    size_t width = t->cols;
+    for (size_t i=0; i<count; ) {
+        size_t start = offsets ? offsets[i] : i*width;
+        size_t span = offsets ? offsets[i+1]-start : width;
+        struct RowPage *page = appendPage(t,span);
+        if (!page) {
+            saveLine(t,t->cols,data+start,offsets ? encodedBytes(span) : span,false,EncodedText,0);
+            i++;
+            continue;
+        }
+        size_t end = i+1;
+        size_t room = sizeof *page - page->used;
+        if (offsets) {
+            while (end<count && offsets[end+1]-start<=room) end++;
+            span = offsets[end]-start;
+        } else {
+            end = count-i > room/width ? i+room/width : count;
+            span = (end-i)*width;
+        }
+        unsigned base = page->used;
+        // Claim the whole group before replacing any rows from the same page.
+        page->live += end-i;
+        page->used = alignedEnd(base+span);
+        memcpy((unsigned char *)page+base,data+start,span);
+        for (size_t j=i; j<end; j++) {
+            Line *line = &t->lines[t->head];
+            size_t at = base + (offsets ? offsets[j]-start : (j-i)*width);
+            size_t bytes = offsets ? encodedBytes(offsets[j+1]-offsets[j]) : width;
+            usePage(t,line,page,at,bytes);
+            line->encoded = line->capacity;
+            line->reverse = line->packed = line->widePacked = line->uniform = false;
+            line->packedCols = 0;
+            commitLine(t,line,t->cols);
+        }
+        i = end;
+    }
 }
 
 // Only compact the current libvterm layout. A different stride or a hidden
@@ -108,11 +229,12 @@ static bool reserveRow(Terminal *t, size_t size) {
     return true;
 }
 
-static int pushPacked(int cols, const void *cells, size_t size, bool reverse, void *ctx) {
+static int pushPacked(int cols, int used, const void *cells, size_t size, bool reverse, void *ctx) {
     Terminal *t = ctx;
-    if (cols < 3 || cols > 512 || size <= (size_t)cols || size >= cols*CellBytes || (size-cols)%CellBytes) return 0;
+    if (cols < 3 || cols > 512 || (unsigned)used > cols || size <= (size_t)used || size >= cols*CellBytes ||
+        (size-used != PenBytes && (size-used)%CellBytes)) return 0;
     if (t->limit && !reserveRow(t,cols*CellBytes)) return 0;
-    return saveLine(t,cols,cells,size,reverse,PackedCells);
+    return saveLine(t,cols,cells,size,reverse,PackedCells,used);
 }
 
 static int push(int cols, const void *cells, size_t size, bool reverse, void *ctx) {
@@ -126,19 +248,29 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
             n = packRow(cells,cols,packed,sizeof packed,sizeof(uint32_t));
             format = WidePackedCells;
         }
-        if (n && n<size && reserveRow(t,size)) return saveLine(t,cols,packed,n,reverse,format);
+        if (n && n<size && reserveRow(t,size)) return saveLine(t,cols,packed,n,reverse,format,cols);
     }
-    return saveLine(t,cols,cells,size,reverse,RawCells);
+    return saveLine(t,cols,cells,size,reverse,RawCells,0);
 }
 
-static void unpackRow(const unsigned char *bytes, int cols, unsigned char *cell, size_t width) {
-    const unsigned char *run = bytes+cols*width;
+static void unpackRow(const Line *line, unsigned char *cell) {
+    const unsigned char *bytes = line->cells;
+    size_t width = line->widePacked ? sizeof(uint32_t) : 1;
+    int cols = line->cols, used = line->packedCols;
+    const unsigned char *run = bytes+used*width;
+    unsigned char one[CellBytes];
+    if (line->uniform) {
+        memset(one,0,CellBytes);
+        memcpy(one,&cols,sizeof cols);
+        memcpy(one+CellBytes-PenBytes,run,PenBytes);
+        run = one;
+    }
     uint32_t i = 0, end;
     while (i<cols) {
         memcpy(&end,run,sizeof end);
         for (; i<end; i++) {
             uint32_t ch = 0;
-            memcpy(&ch,bytes+i*width,width);
+            if (i<used) memcpy(&ch,bytes+i*width,width);
             memcpy(cell,run,CellBytes);
             memcpy(cell,&ch,sizeof ch);
             cell += CellBytes;
@@ -151,7 +283,7 @@ static void unpackRow(const unsigned char *bytes, int cols, unsigned char *cell,
 static const void *historyRow(Terminal *t, Line *line) {
     if (line->packed || line->widePacked) {
         if (t->decoded != line) {
-            unpackRow(line->cells,line->cols,t->unpacked,line->widePacked ? sizeof(uint32_t) : 1);
+            unpackRow(line,t->unpacked);
             t->decoded = line;
         }
         return t->unpacked;
@@ -181,6 +313,20 @@ Line *terminalHistoryLine(Terminal *t, int row) {
     return &t->lines[index < 0 ? index+t->limit : index];
 }
 
+const unsigned char *terminalAsciiRow(Terminal *t, int row, int *used, VTermScreenCell *style) {
+    if (row >= 0) return vterm_screen_ascii_row(t->screen,row,used,style);
+    Line *line = terminalHistoryLine(t,row);
+    if (!line || line->cols != t->cols) return NULL;
+    if (line->uniform) {
+        *used = line->packedCols;
+        vterm_history_pen((const unsigned char *)line->cells+*used,line->reverse,style);
+    } else if (line->encoded && line->encoded <= t->cols && ascii_run(line->cells,line->encoded)==line->encoded) {
+        *used = line->encoded;
+        *style = (VTermScreenCell){.width=1, .fg=t->state->default_fg, .bg=t->state->default_bg};
+    } else return NULL;
+    return line->cells;
+}
+
 const void *terminalRow(Terminal *t, int row, int *cols) {
     *cols = t->cols;
     if (row >= 0) return vterm_screen_row(t->screen,row);
@@ -206,6 +352,9 @@ static int pop(int cols, VTermScreenCell *cells, void *ctx) {
     const void *row = historyRow(t,line);
     for (int i=0; i<n; i++) vterm_history_cell(row,i,n,line->reverse,&cells[i]);
     for (int i = n; i < cols; i++) cells[i] = blank(t);
+    releaseLine(t,line,true);
+    line->cells = NULL;
+    line->capacity = line->pageOffset = 0;
     return 1;
 }
 
@@ -221,9 +370,11 @@ static int clearHistory(void *ctx) {
     t->unpackedSize = 0;
     if (t->lines) {
         for (int i = 0; i < HistoryLimit; i++) {
-            free(t->lines[i].cells);
+            releaseLine(t,&t->lines[i],false);
             free(t->lines[i].text);
         }
+        free(t->spare);
+        t->page = t->spare = NULL;
         free(t->lines);
         t->lines = NULL;
     }
@@ -262,7 +413,7 @@ static int queryColor(int command, VTermStringFragment s, void *ctx) {
 
 void terminalInit(Terminal *t, int rows, int cols) {
     static const VTermScreenCallbacks callbacks = {
-        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_pushpacked=pushPacked, .sb_popline=pop, .sb_clear=clearHistory
+        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_pushpacked_prefix=pushPacked, .sb_popline=pop, .sb_clear=clearHistory
     };
     static const unsigned palette[] = {
         0x232936, 0xFF7988, 0x72DCB0, 0xF7CD7F, 0x83AFFF, 0xCA9CFF, 0x60D8E9, 0xCDD6E4,
@@ -305,7 +456,8 @@ extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
 
 // The last rows-1 CRLF lines replace the scrolling region. Only a
 // full-screen scroll needs the intervening rows in history.
-static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wasted) {
+// Keep the 1025 offsets and their stack probe off the short-write path.
+static __attribute__((noinline)) size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wasted) {
     VTermState *s = t->state;
     int bottom = SCROLLREGION_BOTTOM(s);
     int rows = bottom - s->scrollregion_top;
@@ -332,8 +484,7 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wa
         size_t skipped = ((length-first-1)/width-(rows-1))*width;
         if (first) vterm_input_write(t->vt,data,first);
         vterm_input_write(t->vt,data+first+skipped,length-first-skipped);
-        for (size_t i=first; i<first+skipped; i+=width)
-            saveLine(t,t->cols,data+i,width,false,WrappedText);
+        saveBatch(t,data+first,skipped/width,NULL);
         return length;
     }
     if (s->pos.col || s->at_phantom) return 0;
@@ -347,11 +498,7 @@ static size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wa
     int tail = count - (rows-1);
     vterm_input_write(t->vt,data+offsets[tail],offsets[count]-offsets[tail]);
     if (s->scrollregion_top) return offsets[count];
-    for (int i=1; i<tail; i++) {
-        // Keep CR for empty rows since zero length denotes expanded cells.
-        size_t bytes = offsets[i+1]-offsets[i]-2;
-        saveLine(t,t->cols,data+offsets[i],bytes ? bytes : 1,false,EncodedText);
-    }
+    saveBatch(t,data,tail-1,offsets+1);
     return offsets[count];
 }
 #endif

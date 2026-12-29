@@ -304,7 +304,7 @@ extern size_t plain_row(const void *, size_t, unichar *, size_t, bool);
 // Probe expanded cells before allocating or caching text. Unicode needs Foundation.
 static bool cellCandidate(Line *line, uint32_t fragment, uint32_t unicode) {
     if (line->widePacked) return true; // Probe only after terminalRow decodes this row.
-    if (line->packed) return !unicode && search_row(line->cells,line->cols,fragment,0,NULL,0);
+    if (line->packed) return !unicode && search_row(line->cells,line->packedCols,fragment,0,NULL,0);
     if (unicode>128) {
         for (int i=0; i<line->cols; i++) {
             const uint32_t *chars = vterm_row_chars(line->cells,i);
@@ -388,7 +388,7 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
     Line *saved = !lo && hi == t->cols && hi > 0 ? terminalHistoryLine(t,row) : NULL;
     if (saved && saved->packed) {
         const unsigned char *bytes = saved->cells;
-        int n = MIN(hi,saved->cols);
+        int n = MIN(hi,saved->packedCols);
         for (int c=0; c<n; c++) text[c] = bytes[c] ?: ' ';
         for (int c=n; c<hi; c++) text[c] = ' ';
         if (map) for (int c=0; c<hi; c++) map[c] = c;

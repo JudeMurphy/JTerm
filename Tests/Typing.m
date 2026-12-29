@@ -85,8 +85,36 @@ static int ink(TerminalView *view) {
     return count;
 }
 
+static void savedText(void) {
+    Terminal t;
+    terminalInit(&t,2,80);
+    const char line[]="ab      A-long-printable-suffix\t\r\n\r\n";
+    terminalFeed(&t,line,sizeof line-1);
+    Line *saved=terminalHistoryLine(&t,-1);
+    assert(saved && saved->packed && saved->packedCols<80);
+    assert(cellCandidate(saved,'f'|('F'<<8)|('i'<<16)|('x'<<24),0));
+    unichar text[80];
+    int map[80];
+    NSString *expected=[@"ab      A-long-printable-suffix" stringByPaddingToLength:80 withString:@" " startingAtIndex:0];
+    assert(rowText(&t,-1,0,80,text,map,YES,YES)==80);
+    assert([[NSString stringWithCharacters:text length:80] isEqualToString:expected]);
+    for (int i=0; i<80; i++) assert(map[i]==i);
+    assert(rowText(&t,-1,0,80,text,NULL,NO,NO)==80);
+    assert([[NSString stringWithCharacters:text length:80] isEqualToString:expected]);
+
+    // A blank in a batch still needs an encoded row when page allocation fails.
+    t.failHistoryPages=true;
+    const char batch[2048]="a\r\n\r\nb\r\n";
+    terminalFeed(&t,batch,sizeof batch);
+    Line *empty=terminalHistoryLine(&t,-1);
+    assert(empty && !empty->pageOffset && empty->encoded==1);
+    assert(terminalCell(&t,-2,0).chars[0]=='a' && !terminalCell(&t,-1,0).chars[0]);
+    terminalFree(&t);
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc > 1) return answer();
+    savedText();
     if (!MTLCreateSystemDefaultDevice()) return puts("No Metal device, typing not tested"), 0;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];

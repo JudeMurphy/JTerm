@@ -339,13 +339,30 @@ struct Prefix<'a> {
 // Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
 fn simple_line<'a>(bytes: &'a [u8], cols: usize, prefix: &mut Prefix<'a>) -> Option<usize> {
     let mut style_bytes = 0;
-    let (mut text, mut styled) = (false, false);
     let mut i = 0;
     if !prefix.bytes.is_empty() && bytes.starts_with(prefix.bytes) {
         i = prefix.bytes.len();
         style_bytes = prefix.styles;
-        text = true;
     }
+    if i < bytes.len() && printable(bytes[i]) {
+        i += ascii(&bytes[i..]);
+        if bytes[i..].starts_with(b"\r\n") {
+            return (i - style_bytes < cols).then_some(i + 2);
+        }
+    }
+    finish_line(bytes, cols, prefix, i, style_bytes)
+}
+
+// Avoid carrying the UTF-8 and SGR decoder through complete plain rows.
+#[inline(never)]
+fn finish_line<'a>(
+    bytes: &'a [u8],
+    cols: usize,
+    prefix: &mut Prefix<'a>,
+    mut i: usize,
+    mut style_bytes: usize,
+) -> Option<usize> {
+    let (mut text, mut styled) = (i != 0, false);
     while i < bytes.len() {
         match bytes[i] {
             32..=126 => {
@@ -366,6 +383,19 @@ fn simple_line<'a>(bytes: &'a [u8], cols: usize, prefix: &mut Prefix<'a>) -> Opt
             }
             27 if bytes.get(i + 1) == Some(&b'[') => {
                 i += 2;
+                // A reset or a single color is common in source listings.
+                let simple = match &bytes[i..] {
+                    [b'm', ..] => Some((1, false)),
+                    [n @ b'0'..=b'9', b'm', ..] => Some((2, *n != b'0')),
+                    [b'0'..=b'9', b'0'..=b'9', b'm', ..] => Some((3, true)),
+                    _ => None,
+                };
+                if let Some((len, ink)) = simple {
+                    styled = ink;
+                    style_bytes += len + 2;
+                    i += len;
+                    continue;
+                }
                 let start = i;
                 let mut digits = 0;
                 while i - start < 32 && *bytes.get(i)? != b'm' {

@@ -144,28 +144,32 @@ static size_t plain_csi(VTerm *vt, const char *bytes, size_t len)
 }
 #endif
 
-size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+static inline size_t do_text(VTerm *vt, const char *bytes, size_t len)
 {
-  size_t pos = 0;
-  const char *string_start;
-
-  switch(vt->parser.state) {
-  case NORMAL:
-  case CSI_LEADER:
-  case CSI_ARGS:
-  case CSI_INTERMED:
-  case OSC_COMMAND:
-  case DCS_COMMAND:
-    string_start = NULL;
-    break;
-  case OSC:
-  case DCS:
-  case APC:
-  case PM:
-  case SOS:
-    string_start = bytes;
-    break;
+  size_t eaten = 0;
+  if(vt->parser.callbacks && vt->parser.callbacks->text)
+    eaten = (*vt->parser.callbacks->text)(bytes, len, vt->parser.cbdata);
+  if(!eaten) {
+    DEBUG_LOG("libvterm: Text callback did not consume any input\n");
+    return 1;
   }
+  return eaten;
+}
+
+#ifndef M4TERM_REFERENCE
+static inline size_t plain_text(VTerm *vt, const char *bytes, size_t len)
+{
+  size_t cr = bytes[0] == '\r' && len > 1 && vterm_state_return(vt->state);
+  if((unsigned char)(bytes[cr]-' ') < 95 && vt->parser.state == NORMAL && !vt->parser.in_esc)
+    return cr + do_text(vt, bytes+cr, len-cr);
+  return cr;
+}
+#endif
+
+static size_t parse(VTerm *vt, const char *bytes, size_t len, size_t pos)
+{
+  // OSC through SOS resume string data. Command headers do not.
+  const char *string_start = !pos && vt->parser.state >= OSC ? bytes : NULL;
 
 #define ENTER_STATE(st)        do { vt->parser.state = st; string_start = NULL; } while(0)
 #define ENTER_NORMAL_STATE()   ENTER_STATE(NORMAL)
@@ -175,6 +179,13 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
   for( ; pos < len; pos++) {
     unsigned char c = bytes[pos];
     bool c1_allowed = !vt->mode.utf8;
+#ifndef M4TERM_REFERENCE
+    size_t n = plain_text(vt, bytes+pos, len-pos);
+    if(n) {
+      pos += n - 1;
+      continue;
+    }
+#endif
 
     if(c == 0x00 || c == 0x7f) { // NUL, DEL
       if(IS_STRING_STATE()) {
@@ -410,17 +421,7 @@ string_state:
         }
       }
       else {
-        size_t eaten = 0;
-        if(vt->parser.callbacks && vt->parser.callbacks->text)
-          eaten = (*vt->parser.callbacks->text)(bytes + pos, len - pos, vt->parser.cbdata);
-
-        if(!eaten) {
-          DEBUG_LOG("libvterm: Text callback did not consume any input\n");
-          /* force it to make progress */
-          eaten = 1;
-        }
-
-        pos += (eaten - 1); // we'll ++ it again in a moment
+        pos += do_text(vt, bytes+pos, len-pos) - 1;
       }
       break;
     }
@@ -434,6 +435,19 @@ string_state:
   }
 
   return len;
+}
+
+size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+{
+  size_t pos = 0;
+#ifndef M4TERM_REFERENCE
+  // A zero-length write can still deliver a pending string fragment.
+  if(len) {
+    pos = plain_text(vt, bytes, len);
+    if(pos >= len) return len;
+  }
+#endif
+  return parse(vt, bytes, len, pos);
 }
 
 void vterm_parser_set_callbacks(VTerm *vt, const VTermParserCallbacks *callbacks, void *user)

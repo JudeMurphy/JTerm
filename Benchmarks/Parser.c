@@ -7,7 +7,8 @@
 #include <time.h>
 
 enum { Rows=29, Cols=104, History=4096, Block=256*64 };
-enum { Plain, Color, UTF8, Wrap, Region, Edit, Repaint, Single, Tiny, Steady, TinyEdit, Cases };
+enum { Plain, Color, UTF8, Wrap, Region, Edit, Repaint, Single, Tiny, Steady, TinyEdit,
+       Byte, Redraw, Short, Medium, Styled, Varying, Cases };
 
 static size_t fill(char data[Block], int kind, int phase) {
     static const char *prefix[] = {
@@ -15,7 +16,16 @@ static size_t fill(char data[Block], int kind, int phase) {
     };
     if (kind==Edit) return sprintf(data,"\rworking %c\033[K",phase ? '|' : '-');
     if (kind==TinyEdit) return sprintf(data,"\r%c\033[K",phase ? '|' : '-');
-    if (kind==Tiny) return sprintf(data,"%c\r\n",phase ? 'A' : 'B');
+    if (kind==Tiny) return snprintf(data,Block,"%c\r\n",phase ? 'A' : 'B');
+    if (kind==Byte) return snprintf(data,Block,"%c",phase ? 'a' : 'b');
+    if (kind==Redraw) return snprintf(data,Block,"\r%c",phase ? 'x' : 'y');
+    if (kind==Short) return snprintf(data,Block,"%s\r\n",phase ? "abc" : "def");
+    if (kind==Medium) return snprintf(data,Block,"%032d\r\n",phase);
+    if (kind==Styled) return snprintf(data,Block,"\033[32m%s\033[0m\r\n",phase ? "RUN" : "END");
+    if (kind==Varying) {
+        int n = phase ? 60 : 1;
+        return snprintf(data,Block,"%0*d\r\n%0*d\r\n",n,phase,94-n,!phase);
+    }
     if (kind==Wrap) {
         for (int i=0; i<Block; i++) data[i]='!'+(i+phase)%88;
         return Block;
@@ -100,7 +110,8 @@ static int snapshot(FILE *out) {
 }
 
 static int streams(FILE *out) {
-    const int counts[Cases] = {512,256,256,256,256,32768,1024,8192,8192,8192,8192};
+    const int counts[Cases] = {512,256,256,256,256,32768,1024,8192,8192,8192,8192,
+                               8192,8192,8192,8192,8192,8192};
     for (int k=0; k<Cases; k++) {
         char a[2][Block];
         size_t n = fill(a[0],k,0);
@@ -110,12 +121,17 @@ static int streams(FILE *out) {
             const char region[] = "\033[6;23r\033[6;1H";
             feed(region,sizeof region-1);
         }
-        int warmup = (k==Tiny || k==Steady) ? 4200 : 32;
+        int warmup = k==Varying ? 2100 : (k==Tiny || k==Steady || (k>=Short && k<=Styled)) ? 4200 : 32;
         for (int i=0; i<warmup; i++) feed(a[i%2],n);
         if (!snapshot(out)) return 1;
         uint64_t cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
         uint64_t wall = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        for (int i=0; i<counts[k]; i++) feed(a[i%2],n);
+        // Change both widths after each turn through history, keeping the call size fixed.
+        if (k==Varying) {
+            for (int i=0; i<counts[k]; i++) feed(a[(i/(History/2))%2],n);
+        } else {
+            for (int i=0; i<counts[k]; i++) feed(a[i%2],n);
+        }
         wall = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-wall;
         cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)-cpu;
         if (!snapshot(out)) return 1;

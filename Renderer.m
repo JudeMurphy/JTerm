@@ -14,6 +14,11 @@ static inline Cell baseCell(Terminal *t, VTermScreenCell src) {
         .style=(src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0) };
 }
 
+static inline void paintSelection(Terminal *t, Cell *c) {
+    c->paper = t->selection;
+    c->ink = 0xFFFFFF;
+}
+
 static inline void paintCursor(Terminal *t, Cell *c) {
     if (t->cursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) c->style |= 4;
     else if (t->cursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) c->style |= 8;
@@ -46,6 +51,37 @@ NSString *cellString(VTermScreenCell cell) {
     return [[NSString alloc] initWithBytes:cell.chars length:n*4 encoding:NSUTF32LittleEndianStringEncoding] ?: @"�";
 }
 
+typedef struct {
+    uint64_t stamp[VTERM_TRACKED_ROWS];
+    uint64_t screen, revision;
+    int offset;
+} GridCache;
+
+// The first live row stamp also changes on palette edits and screen replacement.
+static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache,
+                            const Cell *source, const GridCache *previous) {
+    int physical;
+    uint64_t tag = vterm_screen_row_stamp(t->screen,0,&physical);
+    if (tag && tag == cache->screen && t->historyRevision == cache->revision && offset == cache->offset)
+        return NSMakeRange(0,MIN(t->rows,offset));
+
+    cache->screen = tag;
+    cache->revision = t->historyRevision;
+    cache->offset = offset;
+    if (!tag || !source || tag != previous->screen || t->historyRevision != previous->revision)
+        return NSMakeRange(0,0);
+
+    // Row r now shows the same saved text as r-shift in the preceding frame.
+    int shift = offset - previous->offset;
+    int first = MAX(0,shift), end = MIN(MIN(t->rows,offset),t->rows+shift);
+    if (first >= end) return NSMakeRange(0,0);
+    size_t cols = t->cols;
+    memcpy(out+first*cols,source+(first-shift)*cols,(end-first)*cols*sizeof(Cell));
+    if (first < VTERM_TRACKED_ROWS)
+        memset(cache->stamp+first,0,(MIN(end,VTERM_TRACKED_ROWS)-first)*sizeof(uint64_t));
+    return NSMakeRange(first,end-first);
+}
+
 @implementation Renderer {
     CAMetalLayer *_layer;
     id<MTLCommandQueue> _queue;
@@ -59,7 +95,7 @@ NSString *cellString(VTermScreenCell cell) {
     CGContextRef _bitmap;
     id<MTLBuffer> _grids[3];
     id<MTLCommandBuffer> _frames[3];
-    uint64_t _stamp[3][VTERM_TRACKED_ROWS];
+    GridCache _cache[3];
     int _lastRow[VTERM_TRACKED_ROWS];
     uint32_t _foreground, _background;
     int _frame, _gridCols;
@@ -107,7 +143,7 @@ NSString *cellString(VTermScreenCell cell) {
 }
 
 - (void)resetAtlasForCells:(int)count {
-    memset(_stamp, 0, sizeof _stamp);
+    memset(_cache, 0, sizeof _cache);
     memset(_ascii, 0, sizeof _ascii);
     memset(_recent, 0, sizeof _recent);
     _glyphs = [NSMutableDictionary dictionary];
@@ -206,11 +242,11 @@ NSString *cellString(VTermScreenCell cell) {
     _frame = (_frame+1)%3;
     NSUInteger bytes = t->rows*t->cols*sizeof(Cell);
     if (_grids[slot].length != bytes || (_frames[slot] && _frames[slot].status < MTLCommandBufferStatusCompleted)) {
-        memset(_stamp[slot], 0, sizeof _stamp[slot]);
+        memset(&_cache[slot], 0, sizeof _cache[slot]);
         _grids[slot] = [_layer.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     }
     if (_gridCols != t->cols || _foreground != t->foreground || _background != t->background) {
-        memset(_stamp, 0, sizeof _stamp);
+        memset(_cache, 0, sizeof _cache);
         _gridCols = t->cols;
         _foreground = t->foreground;
         _background = t->background;
@@ -223,8 +259,27 @@ NSString *cellString(VTermScreenCell cell) {
     VTermPos cursor;
     vterm_state_get_cursorpos(t->state,&cursor);
     // A cache miss on a full texture must not leave holes in this frame.
+    NSRange reuse;
 retry:
+    if (offset > 0 && offset <= t->history && !selection.length)
+        reuse = reuseHistory(t,offset,cells,&_cache[slot],source,&_cache[previous]);
+    else {
+        _cache[slot].screen = 0;
+        // Check the longer stretch of unchanged live rows on either side of the cursor.
+        int first = 0, end = t->rows;
+        if (focused && t->cursorVisible) {
+            if (cursor.row < t->rows/2) first = cursor.row+1;
+            else end = cursor.row;
+        }
+        int same = !offset && !selection.length ?
+            vterm_screen_matching_rows(t->screen,_cache[slot].stamp,first,end) : 0;
+        reuse = NSMakeRange(first,same);
+    }
     for (int r=0; r<t->rows; r++) {
+        if (r == reuse.location) {
+            r += reuse.length;
+            if (r == t->rows) break;
+        }
         int row = r - offset;
         NSUInteger start = (row+HistoryLimit)*t->cols;
         BOOL selected = selection.length && selection.location < start+t->cols && NSMaxRange(selection) > start;
@@ -233,41 +288,43 @@ retry:
         if (r < VTERM_TRACKED_ROWS) {
             int physical;
             uint64_t stamp = plain ? vterm_screen_row_stamp(t->screen,row,&physical) : 0;
-            uint64_t stored = _stamp[slot][r];
-            _stamp[slot][r] = stamp;
+            if (stamp && _cache[slot].stamp[r] == stamp) continue;
+            _cache[slot].stamp[r] = stamp;
             if (stamp) {
                 int from = _lastRow[physical];
                 _lastRow[physical] = r;
-                if (stored == stamp) continue;
                 // Full-width scrolling rotates physical rows. Both readers leave the last grid intact.
-                if (source && _stamp[previous][from] == stamp) {
+                if (source && _cache[previous].stamp[from] == stamp) {
                     memcpy(cells+r*t->cols, source+from*t->cols, t->cols*sizeof(Cell));
                     continue;
                 }
             }
         }
-        if (!selected) {
-            VTermScreenCell style = {0};
-            int used;
-            const unsigned char *text = vterm_screen_ascii_row(t->screen,row,&used,&style);
-            if (text) {
-                Cell *line = cells + r*t->cols;
-                Cell base = baseCell(t,style);
-                const uint32_t *atlas = _ascii[style.attrs.bold + 2*style.attrs.italic];
-                int col;
-                for (col=0; col<used; col++) {
-                    uint32_t pos = text[col] == ' ' ? UINT16_MAX : atlas[text[col]];
-                    if (!pos) break;
-                    line[col] = base;
-                    line[col].x = (uint16_t)pos;
-                    line[col].y = pos >> 16;
+        VTermScreenCell style = {0};
+        int used;
+        const unsigned char *text = terminalAsciiRow(t,row,&used,&style);
+        if (text) {
+            Cell *line = cells + r*t->cols;
+            Cell base = baseCell(t,style);
+            const uint32_t *atlas = _ascii[style.attrs.bold + 2*style.attrs.italic];
+            int col;
+            for (col=0; col<used; col++) {
+                uint32_t pos = text[col] == ' ' ? UINT16_MAX : atlas[text[col]];
+                if (!pos) break;
+                line[col] = base;
+                line[col].x = (uint16_t)pos;
+                line[col].y = pos >> 16;
+            }
+            // A missing glyph takes the normal path, including atlas reset.
+            if (col == used) {
+                for (; col<t->cols; col++) line[col] = base;
+                if (selected) {
+                    int from = MAX(start,selection.location)-start;
+                    int to = MIN(start+t->cols,NSMaxRange(selection))-start;
+                    for (int i=from; i<to; i++) paintSelection(t,&line[i]);
                 }
-                // A missing glyph takes the normal path, including atlas reset.
-                if (col == used) {
-                    for (; col<t->cols; col++) line[col] = base;
-                    if (caret >= 0 && caret < t->cols) paintCursor(t,&line[caret]);
-                    continue;
-                }
+                if (caret >= 0 && caret < t->cols) paintCursor(t,&line[caret]);
+                continue;
             }
         }
         int blankStart = selected ? t->cols : vterm_screen_blank_start(t->screen,row);
@@ -281,10 +338,7 @@ retry:
                 continue;
             }
             *c = baseCell(t,src);
-            if (NSLocationInRange(start+col,selection)) {
-                c->paper = t->selection;
-                c->ink = 0xFFFFFF;
-            }
+            if (NSLocationInRange(start+col,selection)) paintSelection(t,c);
             if (col == caret && col < blankStart) paintCursor(t,c);
             if (!src.attrs.conceal && src.chars[0] && src.chars[0] != ' ' && src.chars[0] != UINT32_MAX) {
                 unsigned slot = 0;

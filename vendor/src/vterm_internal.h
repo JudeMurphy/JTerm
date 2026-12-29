@@ -4,6 +4,30 @@
 #include "vterm.h"
 
 #include <stdarg.h>
+#include <string.h>
+
+// Each copy stays within the record. Constant widths avoid a library call
+// even for unaligned prefixes and packed pens.
+static inline void copy_ends(char *dst, const char *src, size_t size, size_t width)
+{
+  memcpy(dst, src, width);
+  memcpy(dst+size-width, src+size-width, width);
+}
+
+static inline void vterm_copy_bytes(void *dst, const void *src, size_t size)
+{
+  if(size <= 1) {
+    if(size) *(char *)dst = *(const char *)src;
+  }
+  else if(size > 128) memcpy(dst, src, size);
+  else if(size > 64) copy_ends(dst, src, size, 64);
+  else if(size > 32) copy_ends(dst, src, size, 32);
+  else if(size > 16) copy_ends(dst, src, size, 16);
+  else if(size > 8) copy_ends(dst, src, size, 8);
+  else if(size > 4) copy_ends(dst, src, size, 4);
+  else if(size > 2) copy_ends(dst, src, size, 2);
+  else memcpy(dst,src,2);
+}
 
 #if defined(__GNUC__)
 # define INTERNAL __attribute__((visibility("internal")))
@@ -39,7 +63,10 @@ typedef struct {
 size_t ascii_run(const char *, size_t);
 int vterm_put_ascii(VTermState *, const char *, size_t);
 int vterm_screen_resetpen(VTermState *);
+bool vterm_screen_cursor_unobserved(const VTermState *);
+bool vterm_state_return(VTermState *);
 void vterm_screen_invalidate_colors(VTermScreen *);
+void vterm_history_pen(const void *, bool, VTermScreenCell *);
 int vterm_put_run(VTermState *, const uint32_t *, int);
 bool vterm_utf8_ready(VTermEncodingInstance *);
 
@@ -93,6 +120,7 @@ struct VTermState
 
   /* lineinfo will == lineinfos[0] or lineinfos[1], depending on altscreen */
   VTermLineInfo *lineinfo;
+  int lineinfo_pending; /* Full-screen forward scrolls until all rows are plain */
 #define ROWWIDTH(state,row) ((state)->lineinfo[(row)].doublewidth ? ((state)->cols > 1 ? (state)->cols / 2 : 1) : (state)->cols)
 #define THISROWWIDTH(state) ROWWIDTH(state, (state)->pos.row)
 

@@ -29,7 +29,7 @@ static void putglyph(VTermState *state, const uint32_t chars[], int width, VTerm
   DEBUG_LOG("libvterm: Unhandled putglyph U+%04x at (%d,%d)\n", chars[0], pos.col, pos.row);
 }
 
-static void updatecursor(VTermState *state, VTermPos *oldpos, int cancel_phantom)
+static inline __attribute__((always_inline)) void updatecursor(VTermState *state, VTermPos *oldpos, int cancel_phantom)
 {
   if(state->pos.col == oldpos->col && state->pos.row == oldpos->row)
     return;
@@ -37,7 +37,7 @@ static void updatecursor(VTermState *state, VTermPos *oldpos, int cancel_phantom
   if(cancel_phantom)
     state->at_phantom = 0;
 
-  if(state->callbacks && state->callbacks->movecursor)
+  if(state->callbacks && state->callbacks->movecursor && !vterm_screen_cursor_unobserved(state))
     if((*state->callbacks->movecursor)(state->pos, *oldpos, state->mode.cursor_visible, state->cbdata))
       return;
 }
@@ -127,9 +127,17 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightwar
   else if(rightward < -cols)
     rightward = -cols;
 
-  // Update lineinfo if full line
-  if(rect.start_col == 0 && rect.end_col == state->cols && rightward == 0) {
+  // Do not move an array of zeros on every line of plain output.
+  bool move_info = rect.start_col == 0 && rect.end_col == state->cols && rightward == 0;
+#ifndef M4TERM_REFERENCE
+  move_info = move_info && state->lineinfo_pending;
+#endif
+  if(move_info) {
     int height = rect.end_row - rect.start_row - abs(downward);
+    if(downward < 0)
+      state->lineinfo_pending = state->rows;
+    else if(!rect.start_row && rect.end_row == state->rows)
+      state->lineinfo_pending = state->lineinfo_pending > downward ? state->lineinfo_pending - downward : 0;
 
     if(downward > 0) {
       memmove(state->lineinfo + rect.start_row,
@@ -266,8 +274,11 @@ static void set_lineinfo(VTermState *state, int row, int force, int dwl, int dhl
   if((state->callbacks &&
       state->callbacks->setlineinfo &&
       (*state->callbacks->setlineinfo)(row, &info, state->lineinfo + row, state->cbdata))
-      || force)
+      || force) {
     state->lineinfo[row] = info;
+    if(info.doublewidth || info.doubleheight || info.continuation)
+      state->lineinfo_pending = state->rows;
+  }
 }
 
 static void wrapline(VTermState *state)
@@ -276,6 +287,7 @@ static void wrapline(VTermState *state)
   state->pos.col = 0;
   state->at_phantom = 0;
   state->lineinfo[state->pos.row].continuation = 1;
+  state->lineinfo_pending = state->rows;
 }
 
 #ifndef M4TERM_REFERENCE
@@ -288,7 +300,34 @@ static bool state_parser_active(const VTermState *state)
   return vt->parser.callbacks == &parser_callbacks && vt->parser.cbdata == state &&
          vt->parser.state == NORMAL && !vt->parser.in_esc;
 }
+
+bool vterm_state_return(VTermState *state)
+{
+  if(!state || !state_parser_active(state) || !vterm_screen_cursor_unobserved(state))
+    return false;
+  // At column zero CR leaves the pending wrap of a one-column row intact.
+  if(state->pos.col) {
+    state->pos.col = 0;
+    state->at_phantom = 0;
+  }
+  return true;
+}
+
+static inline int end_line(VTermState *state, VTermPos oldpos, int count)
+{
+  if(!vterm_state_return(state)) {
+    // A cursor callback can replace the parser after either cursor move.
+    updatecursor(state, &oldpos, 0);
+    if(!state_parser_active(state)) return count;
+    on_control('\r', state);
+    if(!state_parser_active(state)) return count + 1;
+  }
+  on_control('\n', state);
+  return count + 2;
+}
 #endif
+
+static int decode_text(const char *, size_t, VTermState *, VTermEncodingInstance *, VTermEncodingInstance *, VTermPos);
 
 static int on_text(const char bytes[], size_t len, void *user)
 {
@@ -296,19 +335,13 @@ static int on_text(const char bytes[], size_t len, void *user)
 
   VTermPos oldpos = state->pos;
 
-  uint32_t *codepoints = (uint32_t *)(state->vt->tmpbuffer);
-  size_t maxpoints = (state->vt->tmpbuffer_len) / sizeof(uint32_t);
-
-  int npoints = 0;
-  size_t eaten = 0;
-
   // Text and a character split across two reads must share one UTF-8 decoder.
   VTermEncodingInstance *gl = &state->encoding[state->gl_set];
   if(state->vt->mode.utf8 && gl->enc == state->encoding_utf8.enc)
     gl = &state->encoding_utf8;
   VTermEncodingInstance *encoding =
     state->gsingle_set     ? &state->encoding[state->gsingle_set] :
-    !(bytes[eaten] & 0x80) ? gl :
+    !(bytes[0] & 0x80)     ? gl :
     state->vt->mode.utf8   ? &state->encoding_utf8 :
                              &state->encoding[state->gr_set];
 
@@ -329,19 +362,24 @@ static int on_text(const char bytes[], size_t len, void *user)
         state->at_phantom = state->mode.autowrap;
       else
         state->pos.col++;
+      if(count <= INT_MAX-2 && len-count >= 2 && bytes[count] == '\r' && bytes[count+1] == '\n')
+        return end_line(state, oldpos, count);
       updatecursor(state, &oldpos, 0);
-      // A cursor callback can replace the parser after either cursor move.
-      if(count <= INT_MAX-2 && len-count >= 2 && bytes[count] == '\r' && bytes[count+1] == '\n' &&
-         state_parser_active(state)) {
-        on_control('\r', state);
-        if(!state_parser_active(state)) return count + 1;
-        on_control('\n', state);
-        return count + 2;
-      }
       return count;
     }
   }
 #endif
+
+  return decode_text(bytes, len, state, encoding, gl, oldpos);
+}
+
+static __attribute__((noinline)) int decode_text(const char *bytes, size_t len, VTermState *state,
+    VTermEncodingInstance *encoding, VTermEncodingInstance *gl, VTermPos oldpos)
+{
+  uint32_t *codepoints = (uint32_t *)(state->vt->tmpbuffer);
+  size_t maxpoints = (state->vt->tmpbuffer_len) / sizeof(uint32_t);
+  int npoints = 0;
+  size_t eaten = 0;
 
   // Another character set, such as line drawing, applies again to the ASCII after a UTF-8 character.
   size_t span = len;
@@ -2118,6 +2156,7 @@ static int on_resize(int rows, int cols, void *user)
   }
 
   state->lineinfo = state->lineinfos[state->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
+  state->lineinfo_pending = rows;
 
   if(state->at_phantom && state->pos.col < cols-1) {
     state->at_phantom = 0;
@@ -2301,6 +2340,7 @@ int vterm_state_set_termprop(VTermState *state, VTermProp prop, VTermValue *val)
   case VTERM_PROP_ALTSCREEN:
     state->mode.alt_screen = val->boolean;
     state->lineinfo = state->lineinfos[state->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
+    state->lineinfo_pending = state->rows;
     if(state->mode.alt_screen) {
       VTermRect rect = {
         .start_row = 0,

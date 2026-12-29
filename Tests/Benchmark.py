@@ -47,6 +47,23 @@ def builds(*options):
 
 
 class Benchmark(unittest.TestCase):
+    def test_parser_rejects_coalesced_writes_with_identical_total_bytes(self):
+        run = runpy.run_path("Benchmarks/rows.py")["run"]
+        run.__globals__["CASES"] = {"plain": (16384, 512)}
+        grids = SimpleNamespace(read_bytes=lambda: bytes(2*(104*29*4+4)), unlink=lambda: None)
+        # One 8 MiB call would skip the overhead of 512 separate 16 KiB writes.
+        with patch("subprocess.check_output", return_value="0 8388608 1 1 1\npeak 1\n"):
+            with self.assertRaisesRegex(ValueError, "unexpected workload for plain"):
+                run(Path("parser"), grids)
+
+    def test_grid_rejects_substituted_dimensions_with_right_record_count(self):
+        run = runpy.run_path("Benchmarks/grid.py")["run"]
+        for count in (30, 39):
+            records = "".join(f"grid,1,1,case{i},4096,1,1\n" for i in range(count))
+            with patch("subprocess.check_output", return_value=records+"peak,1\n"):
+                with self.assertRaises(ValueError):
+                    run(Path("grid"), 1, 1)
+
     def test_missing_or_different_resized_grid_fails_before_timing(self):
         feeds = runpy.run_path("bench/run.py")["feeds"]
         grid = bytes(8*(3+30*60*6))

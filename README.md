@@ -54,11 +54,11 @@ Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cu
 
 ### Parsing and drawing terminal output
 
-JTerm now keeps common ASCII rows as text with their colors until a cell needs editing. The [parser benchmark](docs/guide.md#compact-ascii-rows) took **2.33 ms for 8 MiB** of plain logs, down from 4.47 ms. Ghostty VT 1.1.0 took 4.24 ms on the same input. Ghostty still handled single lines faster with full scrollback. One-character progress updates slowed by 5% in JTerm.
+On an M3 Ultra, JTerm parsed **8 MiB of plain logs in 1.65 ms**, down from 2.52 ms in `c201aee`. Ghostty VT 1.1.0 took 4.62 ms. With full scrollback, 8,192 separate 64-byte lines took 0.283 ms in JTerm and 0.417 ms in Ghostty. Single-byte writes were a tie. Peak memory for the [17 parser workloads](docs/guide.md#full-scrollback) fell from 5.33 to 3.91 MiB.
 
-A full repaint on a 164 × 48 grid took **5.87 µs**, down from 35.00 µs. A one-line edit took **0.23 µs**, down from 0.69 µs. With 30 processes the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took **345 ms**, down from 370 ms, including launch and exit. Scrollback was effectively unchanged. Timing excludes GPU presentation and display latency.
+On a 164 × 48 grid, moving through saved output one line at a time took **2.16 µs per frame**, down from 64.89 µs. A full-page jump fell from 62.64 to 3.52 µs. Reusing an unchanged history view took 0.056 µs. [All 39 grid workloads](docs/guide.md#offscreen-grid-preparation) took 426 ms with 30 processes, down from 842 ms. Live scrolling on the largest grid slowed under load in that suite. A separate test of that case was inconclusive.
 
-These December 29 tests compare `8d04494` and this revision on an M3 Ultra. They measure parsing and grid preparation separately. The terminal comparisons above used earlier builds.
+These December 29 measurements separate parsing from offscreen grid preparation. They exclude PTY delivery, GPU presentation and display latency. In 100 paired runs over real PTYs, median time for 30 sessions receiving Git output went from 2.19 to 2.16 ms. The terminal comparisons above used earlier builds.
 
 ## Why use JTerm
 

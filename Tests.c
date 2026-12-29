@@ -43,6 +43,11 @@ static void prefixTest(void) {
     assert(scan_rows(data,sizeof data-1,7,2,&offsets)==2);
     assert(scan_rows(data,sizeof data-1,6,2,&offsets)==1);
     assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
+    const char colors[] = "\033[33ma\033[m\r\n\033[1mb\033[0m\r\n\033[00mc\r\n";
+    assert(scan_rows(colors,sizeof colors-1,2,2,&offsets)==2);
+    assert(scan_rows(colors,sizeof colors-1,1,2,&offsets)==0);
+    const char invalid[] = "\033[1234mx\033[m\r\n";
+    assert(scan_rows(invalid,sizeof invalid-1,8,2,&offsets)==0);
 }
 
 static int countDamage(VTermRect rect, void *user) {
@@ -251,6 +256,27 @@ static int changeParser(VTermPos pos, VTermPos old, int visible, void *user) {
     return 1;
 }
 
+static int observeTitle(int command, VTermStringFragment fragment, void *user) {
+    int *calls=user;
+    assert(command==2 && fragment.initial==(*calls==0) && fragment.final==(*calls==2));
+    assert(fragment.len==(*calls==1 ? 0 : 1));
+    (*calls)++;
+    return 1;
+}
+
+static void emptyTitleFragment(void) {
+    VTerm *vt=vterm_new(2,8);
+    int calls=0;
+    const VTermParserCallbacks cb={.osc=observeTitle};
+    vterm_parser_set_callbacks(vt,&cb,&calls);
+    vterm_input_write(vt,"\033]2;x",5);
+    vterm_input_write(vt,"",0);
+    assert(calls==2);
+    vterm_input_write(vt,"y\007",2);
+    assert(calls==3);
+    vterm_free(vt);
+}
+
 static void lineEndCallbacks(void) {
     const VTermScreenCallbacks cb = { .movecursor=changeParser };
     for (int at=1; at<=2; at++) {
@@ -310,6 +336,78 @@ static void packedRuns(void) {
         assert(cell.attrs.baseline==(styled ? VTERM_BASELINE_RAISE : VTERM_BASELINE_NORMAL));
     }
     terminalFree(&t);
+}
+
+static int oldPacked(int cols, const void *data, size_t size, bool reverse, void *user) {
+    const unsigned char *bytes=data;
+    assert(cols==12 && size>=cols+sizeof(uint32_t) && bytes[0]=='q');
+    for (int i=1; i<cols; i++) assert(!bytes[i]);
+    uint32_t end;
+    memcpy(&end,bytes+cols,sizeof end);
+    assert(end==cols);
+    ++*(int *)user;
+    return 0; // Ask for the same row expanded.
+}
+
+static int expandedRow(int cols, const void *data, size_t size, bool reverse, void *user) {
+    assert(cols==12 && vterm_row_chars(data,0)[0]=='q' && !vterm_row_chars(data,11)[0]);
+    *(int *)user += 2;
+    return 1;
+}
+
+static void shortHistory(void) {
+    int calls=0;
+    terminalInit(&t,2,12);
+    const VTermScreenCallbacks cb={.sb_pushpacked=oldPacked, .sb_pushrow=expandedRow};
+    vterm_screen_set_callbacks(t.screen,&cb,&calls);
+    FEED("q\r\n\r\n");
+#ifdef M4TERM_REFERENCE
+    assert(calls==2);
+#else
+    assert(calls==3);
+#endif
+    terminalFree(&t);
+
+    terminalInit(&t,2,104);
+    FEED("x\r\n\033[31mred\033[0m\r\n\r\n");
+#ifndef M4TERM_REFERENCE
+    Line *first=terminalHistoryLine(&t,-2), *second=terminalHistoryLine(&t,-1);
+    assert(first->packed && first->capacity < 104);
+    assert(second->packed && second->capacity < 104);
+#endif
+    assert(terminalCell(&t,-2,0).chars[0]=='x' && !terminalCell(&t,-2,1).chars[0]);
+    VTermScreenCell red=terminalCell(&t,-1,2), blank=terminalCell(&t,-1,103);
+    assert(red.chars[0]=='d' && !blank.chars[0] && !vterm_color_is_equal(&red.fg,&blank.fg));
+    terminalResize(&t,4,104);
+    assert(terminalCell(&t,0,0).chars[0]=='x' && terminalCell(&t,1,2).chars[0]=='d');
+    terminalFree(&t);
+}
+
+// A batch can circle the ring before its last page fills. Alternate shared
+// records and long rows, pop a partial page, then grow the history again.
+static void mixedHistory(void) {
+    Terminal direct;
+    terminalInit(&t,3,640);
+    terminalInit(&direct,3,640);
+    t.limit=direct.limit=13;
+    char data[16384];
+    for (int phase=0; phase<3; phase++) {
+        size_t size=0;
+        for (int i=0; i<48; i++) {
+            int width=(i+phase)%3 ? i%13+2 : 600;
+            int n=snprintf(data+size,sizeof data-size,"%0*d\r\n",width,phase*48+i);
+            assert(n>0 && (size_t)n<sizeof data-size);
+            size+=n;
+        }
+        terminalFeed(&t,data,size);
+        vterm_input_write(direct.vt,data,size);
+        sameScreen(&t,&direct);
+        terminalResize(&t,6+phase,640);
+        terminalResize(&direct,6+phase,640);
+        sameScreen(&t,&direct);
+    }
+    terminalFree(&t);
+    terminalFree(&direct);
 }
 
 static void scrollReuse(void) {
@@ -631,6 +729,9 @@ static void rowsMove(void) {
         {"\33[2;4r\33[T", "a.bcef"},
         {"\33[2;5r\33[2;1H\33M\33[r\33[S", ".bcdf."},    // One table for regions and the whole screen.
         {"\33[?1049h\33[HAA\33[1;1H\33[L\33[?1049l", "abcdef"}, // Each screen has its own.
+        {"\r\ngg", "bcdefg"},                            // Resize with a shifted row window.
+        {"\r\ngg\33[3;1H\33[2L", "bc..de"},
+        {"\r\ngg\33[?1049h\33[6;1Hyy\r\nzz\33[?1049l", "bcdefg"},
     };
     for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
         Terminal t;
@@ -757,9 +858,12 @@ int main(int argc, char **argv) {
     encodedControls();
     splitCharacters();
     compactHistory();
+    emptyTitleFragment();
     lineEndCallbacks();
     compactEdits();
     packedRuns();
+    shortHistory();
+    mixedHistory();
     scrollReuse();
     tests();
     prefixTest();

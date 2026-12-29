@@ -86,7 +86,7 @@ Each read runs synchronously. A large index scan delays stream delivery and canc
 
 ## Verify
 
-To check that MCP grid inspection preserves the response bytes, run this from the JTerm checkout with the trusted JUtils worker installed. It compares a direct worker with the same worker launched through `jterm-exec`. Both read `Benchmarks/Grid.m`, `Renderer.m`, `Benchmarks/rows.py` and `Terminal.c` over pipes in a single request. Compact screen rows only affect terminal sessions. The test checks that both launch routes return the same MCP frames with the grid and parser results.
+To check that MCP grid inspection preserves the response bytes, run this from the JTerm checkout with the trusted JUtils worker installed. It compares a direct worker with the same worker launched through `jterm-exec`. Both read `Benchmarks/Grid.m`, `Renderer.m`, `Benchmarks/rows.py`, `Benchmarks/grid.py`, `Terminal.c` and `Tests.c` over pipes in a single request. The last three reads locate the one-line history benchmark, the compact scrollback callback and both history checks. The test verifies six successful statuses and identical MCP frames. Keep MCP on pipes so the terminal parser never receives the protocol bytes.
 
 ```sh
 make test-agent

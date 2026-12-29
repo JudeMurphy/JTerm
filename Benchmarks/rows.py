@@ -8,8 +8,15 @@ import subprocess
 import tempfile
 
 
-CASES = ("plain", "color", "utf8", "wrap", "region", "edit", "repaint", "single", "tiny", "steady", "tiny_edit")
-SIZES = (8388608, 4194304, 4194304, 4194304, 4194304, 425984, 3148800, 524288, 24576, 524288, 40960)
+# Bytes per write and writes per trial. Coalescing would change the measured work.
+CASES = {
+    "plain": (16384, 512), "color": (16384, 256), "utf8": (16384, 256),
+    "wrap": (16384, 256), "region": (16384, 256), "edit": (13, 32768),
+    "repaint": (3075, 1024), "single": (64, 8192), "tiny": (3, 8192),
+    "steady": (64, 8192), "tiny_edit": (5, 8192), "byte": (1, 8192),
+    "redraw": (2, 8192), "short": (5, 8192), "medium": (34, 8192),
+    "styled": (14, 8192), "varying": (98, 8192),
+}
 
 
 def run(binary, path):
@@ -20,7 +27,7 @@ def run(binary, path):
     timings = {}
     for k, name in enumerate(CASES):
         index, size, repeats, wall, cpu = rows[k].split()
-        if int(index) != k or int(size)*int(repeats) != SIZES[k]:
+        if int(index) != k or (int(size), int(repeats)) != CASES[name]:
             raise ValueError(f"unexpected workload for {name}")
         sample = [float(wall), float(cpu)]
         if not all(math.isfinite(t) and t > 0 for t in sample):

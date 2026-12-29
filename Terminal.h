@@ -3,16 +3,15 @@
 
 enum { HistoryLimit = 4096, Background = 0x11151C, Foreground = 0xDFE6F1 };
 typedef struct {
-    int cols;
-    bool reverse;
-    bool packed, widePacked;
-    unsigned short encoded;
-    size_t capacity;
     void *cells;
+    int cols;
+    uint32_t capacity;
+    bool reverse, packed, widePacked, uniform;
+    unsigned short encoded, packedCols, pageOffset;
+    uint16_t textCols, textLen, textCapacity;
     // Derived only from this immutable history row. Width zero invalidates the copy.
     uint64_t missedSearch;
     uint16_t *text;
-    uint16_t textCols, textLen, textCapacity;
 } Line;
 
 typedef struct {
@@ -33,6 +32,10 @@ typedef struct {
     uint64_t historyRevision, screenRevision;
     int misses; // Row scans in a row that skipped nothing.
     Line *lines;
+    struct RowPage *page, *spare;
+#ifdef M4TERM_TEST
+    bool failHistoryPages;
+#endif
 } Terminal;
 
 void terminalInit(Terminal *, int rows, int cols);
@@ -46,3 +49,4 @@ uint32_t terminalRGB(Terminal *, VTermColor);
 // Borrowed until the next history lookup or terminal mutation.
 const void *terminalRow(Terminal *t, int row, int *cols);
 Line *terminalHistoryLine(Terminal *t, int row);
+const unsigned char *terminalAsciiRow(Terminal *t, int row, int *used, VTermScreenCell *style);

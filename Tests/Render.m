@@ -6,11 +6,13 @@ static size_t visits;
 static BOOL forceFull;
 #define terminalCell(...) (visits++, terminalCell(__VA_ARGS__))
 #define vterm_screen_row_stamp(...) (forceFull ? 0 : vterm_screen_row_stamp(__VA_ARGS__))
+#define vterm_screen_matching_rows(...) (forceFull ? 0 : vterm_screen_matching_rows(__VA_ARGS__))
 #define vterm_screen_blank_start(...) (forceFull ? INT_MAX : vterm_screen_blank_start(__VA_ARGS__))
-#define vterm_screen_ascii_row(...) (forceFull ? NULL : vterm_screen_ascii_row(__VA_ARGS__))
+#define terminalAsciiRow(...) (forceFull ? NULL : terminalAsciiRow(__VA_ARGS__))
 #import "../Renderer.m"
-#undef vterm_screen_ascii_row
+#undef terminalAsciiRow
 #undef vterm_screen_blank_start
+#undef vterm_screen_matching_rows
 #undef vterm_screen_row_stamp
 #undef terminalCell
 
@@ -153,6 +155,50 @@ int main(void) { @autoreleasepool {
         if (reads > 5) return fprintf(stderr,"Read %zu cells including an erased cursor row\n",reads),1;
     }
     terminalFree(&cursorTail);
+
+    Terminal saved;
+    terminalInit(&saved,4,10);
+    const char *history = "\033[31m0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\033[m";
+    terminalFeed(&saved,history,strlen(history));
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&saved,4,YES);
+    assert(compareFrame(renderer,full,&saved,4,YES)==0);
+    assert(compareFrame(renderer,full,&saved,5,YES)==10);
+    assert(compareFrame(renderer,full,&saved,4,YES)<=10);
+    compareSelection(renderer,full,&saved,4,YES,NSMakeRange((HistoryLimit-3)*10,11));
+    compareFrame(renderer,full,&saved,4,YES);
+    compareFrame(renderer,full,&saved,2,YES);
+    VTermColor accent;
+    vterm_color_rgb(&accent,30,40,50);
+    vterm_state_set_palette_color(saved.state,1,&accent);
+    compareFrame(renderer,full,&saved,4,YES);
+    terminalFeed(&saved,next,strlen(next));
+    compareFrame(renderer,full,&saved,4,YES);
+    terminalFree(&saved);
+
+    terminalInit(&saved,4,10);
+    const char *plainHistory = "AB\r\nABC\r\nABCD\r\nABCDE\r\nABCDEF\r\nABCDEFG\r\nABCDEFGH\r\nABCDEFGHI";
+    terminalFeed(&saved,plainHistory,strlen(plainHistory));
+    compareFrame(renderer,full,&saved,0,NO); // Warm the glyphs without touching history.
+    assert(compareFrame(renderer,full,&saved,4,NO)==0);
+    NSRange selectedRows = NSMakeRange((HistoryLimit-4)*10+3,27);
+    assert(compareSelection(renderer,full,&saved,4,YES,selectedRows)==0);
+    terminalFree(&saved);
+
+    terminalInit(&saved,4,10);
+    terminalFeed(&saved,"\r\n\r\n\r\n",6);
+    const char batch[2048] = "A\r\nBB\r\n\033[32mC\033[m\r\n界\r\nE\r\nF\r\nG\r\nH\r\n";
+    terminalFeed(&saved,batch,sizeof batch);
+    VTermScreenCell style;
+    int used;
+    assert(terminalHistoryLine(&saved,-4)->encoded==2);
+    assert(terminalAsciiRow(&saved,-4,&used,&style) && used==2);
+    assert(!terminalAsciiRow(&saved,-3,&used,&style) && !terminalAsciiRow(&saved,-2,&used,&style));
+    compareFrame(renderer,full,&saved,4,NO);
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&saved,0,NO);
+    const char *editBelow = "\033[4;1HZ\033[1;3H";
+    terminalFeed(&saved,editBelow,strlen(editBelow));
+    compareFrame(renderer,full,&saved,0,YES);
+    terminalFree(&saved);
     const char *changes[] = {
         "\033[2;2H\033[31mz", "\033[5 q\033[3;4H", "\033[?5h", "\033[?5l", "\033[2;2H\033[K",
         "\033[3;1H\033[4h+\033[4l", "\033[?1049hother", "\033[?1049l", "\033[1;1H界🍏",

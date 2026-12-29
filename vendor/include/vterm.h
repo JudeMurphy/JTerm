@@ -545,6 +545,8 @@ typedef struct {
   int (*sb_clear)(void* user);
   // ASCII bytes followed by run templates. Return zero for the expanded callback.
   int (*sb_pushpacked)(int cols, const void *row, size_t bytes, bool reverse, void *user);
+  // Stored prefix then either one pen or full run templates. The suffix is blank.
+  int (*sb_pushpacked_prefix)(int cols, int used, const void *row, size_t bytes, bool reverse, void *user);
 } VTermScreenCallbacks;
 
 const void *vterm_screen_row(const VTermScreen *screen, int row);
@@ -553,6 +555,8 @@ const unsigned char *vterm_screen_ascii_row(const VTermScreen *screen, int row, 
 enum { VTERM_TRACKED_ROWS = 128 };
 // Nonzero while the same physical row has the same contents and palette. Zero disables reuse.
 uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical);
+// Count consecutive matches starting at first, stopping before end or VTERM_TRACKED_ROWS.
+int vterm_screen_matching_rows(const VTermScreen *, const uint64_t *stamps, int first, int end);
 // First column of a uniformly erased suffix, or screen width if unknown.
 int vterm_screen_blank_start(const VTermScreen *screen, int row);
 const uint32_t *vterm_row_chars(const void *row, int col);

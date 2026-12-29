@@ -167,87 +167,106 @@ The [throughput comparison](images/compare.svg) pairs [JTerm’s current runs](.
 
 Each session measured 101 idle cursor replies. Each p95 value is the median of the available session percentiles. CPU time includes warm-ups and drawing. Memory is the peak physical footprint over the session. The in-memory test measures the parser alone.
 
+### Full scrollback
+
+When history fills, JTerm appends short lines to 4 KiB pages and reuses a page once its last row leaves history. A short, single-style line can store just its printed cells and pen. Find and text export still see the full width. A full-screen scroll usually advances the row index by one slot. Single-byte writes skip the large batch scanner.
+
+On December 29, 2026, we ran 81 randomized rounds on an M3 Ultra with macOS 27.0.1. Each entry is the median time in milliseconds for the entire workload. The last ten rows each measure 8,192 writes. Each parser starts a fresh 104 × 29 terminal with a requested history of 4,096 lines. Actual storage can differ between engines. Full-history tests warm up with 4,200 lines. Other tests use 32 writes. The last test alternates 1 + 93 and 60 + 34 characters per pair of lines after each 4,096 lines.
+
+[Parser.c](../Benchmarks/Parser.c) times in-memory writes only. The [driver](../Benchmarks/rows.py) discards the first round, checks each write size and count, and compares visible text and cursor position before and after every timed loop. It normalizes empty cells and wide-character continuation cells to spaces. `make test` separately checks attributes, history and rendering. These measurements exclude PTY delivery, drawing and startup.
+
+| Input | JTerm `c201aee` | Ghostty VT 1.1.0 | JTerm with paged history | Wins vs prior | Wins vs Ghostty |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 MiB plain logs | 2.516 | 4.616 | 1.655 | 81 | 81 |
+| 4 MiB colored logs | 2.273 | 10.240 | 1.833 | 81 | 81 |
+| 4 MiB UTF-8 logs | 3.410 | 8.999 | 3.015 | 81 | 81 |
+| 4 MiB wrapping text | 0.617 | 1.815 | 0.511 | 80 | 81 |
+| 4 MiB scrolling inside a region | 0.573 | 2.592 | 0.380 | 80 | 81 |
+| 32,768 progress edits | 1.207 | 2.030 | 0.991 | 81 | 81 |
+| 1,024 repaints | 0.729 | 1.306 | 0.587 | 81 | 81 |
+| 62 characters + CRLF, starting with 32 warm-up writes | 0.502 | 0.584 | 0.287 | 81 | 81 |
+| 1 character + CRLF, full history | 0.379 | 0.288 | 0.259 | 81 | 76 |
+| 62 characters + CRLF, full history | 0.451 | 0.417 | 0.283 | 81 | 81 |
+| 1 character with CR and erase to end of line | 0.289 | 0.531 | 0.226 | 81 | 81 |
+| 1 byte at a time | 0.140 | 0.114 | 0.113 | 80 | 45 |
+| CR + 1 character | 0.170 | 0.136 | 0.111 | 81 | 81 |
+| 3 characters + CRLF, full history | 0.440 | 0.312 | 0.281 | 81 | 78 |
+| 32 characters + CRLF, full history | 0.408 | 0.329 | 0.283 | 81 | 80 |
+| 3 colored characters + reset and CRLF, full history | 0.674 | 0.611 | 0.562 | 81 | 80 |
+| Two lines of changing length, full history | 0.847 | 0.653 | 0.563 | 81 | 81 |
+
+Peak process RSS across the full suite fell from 5.33 to 3.91 MiB, compared with 6.75 MiB for Ghostty. The single-byte result was a tie on ARM64. Under Rosetta, Ghostty handled 8,192 single-byte writes in 0.156 ms and JTerm in 0.178 ms. For a carriage return followed by one character, Ghostty took 0.171 ms and JTerm 0.177 ms. In the other 15 workloads JTerm had the lower median of 51 x86-64 rounds. We have no timings from a physical Intel Mac.
+
+Build the same harness on both revisions. For the optional third parser, set `gh` to the macOS slice of the [Ghostty VT 1.1.0 static library](https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip).
+
+```sh
+prior=$(mktemp -d)
+git archive -o "$prior/base.tar" c201aee
+tar -xf "$prior/base.tar" -C "$prior"
+cp Benchmarks/Parser.c Benchmarks/Grid.m "$prior/Benchmarks/"
+make -j3 -C "$prior" .build/parser .build/render/grid
+make -j3 .build/parser .build/render/grid
+python3 -I Benchmarks/rows.py "$prior/.build/parser" .build/parser --rounds 81 --seed 292176
+
+gh=/path/to/ghostty-vt.xcframework/macos-arm64_x86_64
+/usr/bin/clang -arch arm64 -arch x86_64 -O3 -flto -Wl,-dead_strip -fstack-protector-strong -DGHOSTTY \
+    -I"$gh/Headers" Benchmarks/Parser.c "$gh/libghostty-vt.a" -o "$prior/ghostty-parser"
+python3 -I Benchmarks/rows.py "$prior/.build/parser" .build/parser --ghostty "$prior/ghostty-parser" --rounds 81 --seed 292176
+```
+
+For the x86-64 run, extract each binary with `lipo INPUT -thin x86_64 -output OUTPUT` and sign it with `codesign -s - -f OUTPUT`. Use the three extracted paths, `--rounds 51` and `--seed 292177`.
+
 ### Compact ASCII rows
 
 JTerm keeps printable ASCII and up to eight completed style runs in the space already reserved for a row. It can copy that representation into history. For a uniform row, the renderer looks up cached glyphs directly. Operations that need separate cells expand the row backwards to avoid overwriting unread bytes. This applies to the first 128 physical rows at widths from 3 to 512 columns. Concealed characters, complex edits and extra styles use the cell path.
 
-[Parser.c](../Benchmarks/Parser.c) feeds the same bytes to each parser in memory on a 104 × 29 screen with a requested history of 4,096 lines. Engines can round history storage differently. There is no shell, PTY or display here. The [driver](../Benchmarks/rows.py) compares the cursor and every visible character before and after timing. It treats empty cells and the second half of wide characters as spaces. The JTerm tests separately cover attributes, scrollback and rendered pixels.
-
-These are median milliseconds from 61 randomized rounds on an M3 Ultra, macOS 27.0.1, December 29, 2026. Each process starts a fresh terminal for each row below. The first pass through all three binaries is untimed. Each case warms up with 32 writes, or 4,200 for the two full-history cases.
-
-| Input | JTerm `8d04494` | [Ghostty VT 1.1.0](https://lib.ghostty.org/vt/installing.html) | JTerm with compact rows | Wins vs prior | Wins vs Ghostty |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 8 MiB plain logs | 4.466 | 4.240 | 2.335 | 61 | 61 |
-| 4 MiB colored logs | 2.904 | 9.370 | 2.109 | 61 | 61 |
-| 4 MiB UTF-8 logs | 3.150 | 8.365 | 3.155 | 31 | 61 |
-| 4 MiB wrapping text | 1.912 | 1.667 | 0.557 | 61 | 61 |
-| 4 MiB scrolling inside a region | 0.735 | 2.448 | 0.547 | 60 | 61 |
-| 32,768 progress edits | 1.131 | 1.943 | 1.111 | 42 | 61 |
-| 1,024 full repaints | 2.116 | 1.177 | 0.670 | 61 | 61 |
-| 8,192 separate 64-byte lines | 1.486 | 0.523 | 0.460 | 61 | 60 |
-| Same lines with full history | 1.438 | 0.385 | 0.409 | 61 | 10 |
-| 8,192 three-byte lines with full history | 1.063 | 0.262 | 0.346 | 61 | 0 |
-| 8,192 one-character progress edits | 0.256 | 0.486 | 0.269 | 12 | 61 |
-
-Ghostty was faster on both full-history line tests. The smallest edits took JTerm about 1.6 ns more each than before. UTF-8 was effectively unchanged. Median peak RSS for the entire parser process went from 4,292,608 to 4,308,992 bytes, with 7,045,120 bytes for Ghostty. On x86-64 under Rosetta, 41 rounds gave 5.74 → 3.25 ms for plain logs and 3.13 → 1.17 ms for full repaints. Physical Intel performance remains unmeasured.
-
-Build the same harness on both revisions for this and the grid test below. The earlier revision already contains the same `Grid.m`.
-
-```sh
-prior=$(mktemp -d)
-git archive -o "$prior/base.tar" 8d04494
-tar -xf "$prior/base.tar" -C "$prior"
-cp Benchmarks/Parser.c "$prior/Benchmarks/"
-make -j3 -C "$prior" .build/parser .build/render/grid
-make -j3 .build/parser .build/render/grid
-python3 -I Benchmarks/rows.py "$prior/.build/parser" .build/parser
-```
-
-For the three-way comparison, set `gh` to the macOS slice of the [1.1.0 static library](https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip). The library is optional and used only for this benchmark.
-
-```sh
-gh=/path/to/ghostty-vt.xcframework/macos-arm64_x86_64
-/usr/bin/clang -arch arm64 -O3 -flto -Wl,-dead_strip -fstack-protector-strong -DGHOSTTY \
-    -I"$gh/Headers" Benchmarks/Parser.c "$gh/libghostty-vt.a" -o "$prior/ghostty-parser"
-python3 -I Benchmarks/rows.py "$prior/.build/parser" .build/parser --ghostty "$prior/ghostty-parser" --rounds 61 --seed 291924
-```
+The [first compact row experiment](https://github.com/JudeMurphy/JTerm/blob/c201aee/docs/guide.md#compact-ascii-rows) compared `8d04494` with `c201aee` using the earlier 11-case driver. The linked revision includes its build commands, raw workload definitions and results.
 
 ### Offscreen grid preparation
 
-JTerm tracks up to 128 physical rows and reuses prepared cells when they move without changing. Changes to the atlas, grid width or colors invalidate the previous results. [Grid.m](../Benchmarks/Grid.m) stops at the renderer's request for a drawable. The measurements include Metal buffer preparation and exclude GPU presentation and display latency. The last three cases include parsing each change. The others redraw a fixed view after four warm-up draws.
+JTerm remembers which rows are already in each of its three Metal buffers. For unchanged live text it checks row stamps up to the cursor or after it. In history, an unchanged viewport can reuse the whole saved portion. A shifted viewport can copy the overlapping rows. Changes to the palette, atlas, history or screen invalidate the corresponding entries. For a new page, the renderer can use text and color data directly from a uniform ASCII line. Other rows still use individual cells.
 
-These are median per-process mean wall times in microseconds for one client on the M3 Ultra. We ran 31 randomized pairs with 400 repetitions scaled by area. The [earlier comparison](https://github.com/JudeMurphy/JTerm/blob/8d04494/docs/guide.md#offscreen-grid-preparation) measures the original row reuse change.
+[Grid.m](../Benchmarks/Grid.m) requests a drawable but never presents one. Each measurement includes preparing the grid on the CPU. It excludes GPU drawing, display latency and keystroke delivery. The edit, incoming scroll and repaint cases also include parsing. The four history tests start from previously saved output. Moving one line traverses history in both directions. Half-page and full-page tests alternate between two views. A full-page jump shares no rows with the preceding frame.
 
-| 164 × 48 grid | `8d04494` | With compact rows | Pairs faster |
+The table gives the median of 31 per-process means in microseconds per frame on the same M3 Ultra. Each process warms up with four draws per case, then draws `max(1, floor(400 × 4096 / (rows × columns)))` frames. The [earlier results](https://github.com/JudeMurphy/JTerm/blob/c201aee/docs/guide.md#offscreen-grid-preparation) used 30 cases and omitted history movement.
+
+| 164 × 48 grid | `c201aee` | With history reuse | Pairs faster |
 | --- | ---: | ---: | ---: |
-| Empty | 0.64 | 0.18 | 31/31 |
-| Short log lines | 0.67 | 0.19 | 31/31 |
-| Full rows | 0.73 | 0.21 | 31/31 |
-| Colored log lines | 0.75 | 0.42 | 31/31 |
-| Unicode | 0.68 | 0.29 | 31/31 |
-| Scrollback | 56.96 | 57.11 | 15/31 |
-| Text selected | 3.86 | 3.73 | 21/31 |
-| Edit one line | 0.69 | 0.23 | 31/31 |
-| Scroll one line | 2.77 | 2.12 | 31/31 |
-| Repaint every line | 35.00 | 5.87 | 31/31 |
+| Empty | 0.202 | 0.144 | 30 |
+| Short log lines | 0.208 | 0.140 | 30 |
+| Full rows | 0.232 | 0.170 | 29 |
+| Colored log lines | 0.466 | 0.403 | 28 |
+| Unicode | 0.316 | 0.244 | 31 |
+| Unchanged history | 62.844 | 0.056 | 31 |
+| Text selected | 4.036 | 0.717 | 31 |
+| Edit one line | 0.249 | 0.177 | 30 |
+| Incoming output scrolls one line | 2.536 | 2.434 | 22 |
+| Repaint every line | 6.430 | 6.276 | 24 |
+| Move one line through history | 64.886 | 2.161 | 31 |
+| Jump half a page | 63.480 | 2.797 | 31 |
+| Jump a full page | 62.636 | 3.516 | 31 |
 
-A full repaint used 35.00 → 5.88 µs of CPU. On a larger 240 × 92 grid, wall time fell from 96.89 to 14.59 µs. Viewing scrollback showed little change.
+For 240 × 92, an unchanged history view went from 175.067 to 0.056 µs. Moving through that history one line at a time went from 175.940 to 5.521 µs. Under Rosetta, 25 pairs on the 164 × 48 grid gave 94.734 → 3.565 µs per one-line history step.
 
-[The paired driver](../Benchmarks/grid.py) runs all 30 cases per process. It uses `jterm-jobs` at 10 and 30 processes. Group elapsed time includes launch and exit. Peak RSS is the median per process within each group and then across groups.
+The [driver](../Benchmarks/grid.py) checks all 39 workloads per process and uses `jterm-jobs` at 10 and 30 processes. Group times include launch and exit. Peak RSS is the median per process within each group and then across groups.
 
 | Processes | Group elapsed, ms | Peak RSS, MiB | Faster groups |
 | ---: | ---: | ---: | ---: |
-| 1 | 104.67 → 84.52 | 31.58 → 31.61 | 31/31 |
-| 10 | 153.50 → 131.33 | 33.20 → 33.10 | 23/31 |
-| 30 | 370.37 → 345.39 | 33.14 → 33.22 | 25/31 |
+| 1 | 223.95 → 89.94 | 34.53 → 32.97 | 31/31 |
+| 10 | 442.43 → 198.31 | 35.36 → 33.91 | 31/31 |
+| 30 | 841.53 → 426.10 | 36.10 → 34.32 | 31/31 |
 
-Use the [build steps above](#compact-ascii-rows) on a Mac with Metal and `jterm-jobs` on PATH. No window opens.
+The 240 × 92 live scroll was slower within the full suite at 10 processes (5.91 → 7.42 µs) and 30 processes (5.63 → 6.58 µs). In a separate run of just that case, with 5,600 repetitions scaled by area and 23 randomized pairs, the 30-process result was 14.68 → 14.32 µs with 15 wins. Treat live scrolling under load as unresolved.
+
+Use the [build steps above](#full-scrollback) on a Mac with Metal and `jterm-jobs` on PATH. No window opens.
 
 ```sh
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --rounds 31 --repeats 400 --seed 291942
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 10 --rounds 31 --repeats 400 --seed 291943
-python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients 30 --rounds 31 --repeats 400 --seed 291944
+for n in 1 10 30; do
+    python3 -I Benchmarks/grid.py "$prior/.build/render/grid" .build/render/grid --clients "$n" --rounds 31 --repeats 400 --seed "$((292135+n))"
+done
 ```
+
+For the Rosetta run, extract and sign the x86-64 builds as above, keep `Grid.metal` next to each executable and use `--clients 1 --rounds 25 --repeats 400 --seed 292178`.
 
 ### Agent launch costs
 

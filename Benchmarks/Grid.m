@@ -24,24 +24,26 @@ int main(int argc, char **argv) { @autoreleasepool {
     renderer.fontName = @"Menlo";
     [renderer setFontSize:13 scale:1];
     const char *labels[] = { "empty", "log", "dense", "color", "unicode", "history", "selection",
-                             "edit", "scroll", "repaint" };
+                             "edit", "scroll", "repaint", "history-step", "history-half", "history-page" };
     int dimensions[][2] = { {24,80}, {48,164}, {92,240} };
-    for (int j=0; j<3; j++) for (int k=0; k<10; k++) @autoreleasepool {
+    for (int j=0; j<3; j++) for (int k=0; k<sizeof labels/sizeof *labels; k++) @autoreleasepool {
         int rows=dimensions[j][0], cols=dimensions[j][1];
         Terminal t;
         terminalInit(&t,rows,cols);
         layer.drawableSize = CGSizeMake(renderer.cellSize.width*cols,renderer.cellSize.height*rows);
         char row[256];
         for (int c=0; c<=cols; c++) row[c] = '!' + c%88;
-        for (int r=0; k && r<rows*(k==5 ? 2:1); r++) {
+        int pages = k>=10 ? 3 : k==5 ? 2 : 1;
+        for (int r=0; k && r<rows*pages; r++) {
             if (r) feed(&t,"\r\n");
             if (k==3) feed(&t,"\033[38;5;82;48;5;17m");
             if (k==4) feed(&t,"版面 café 界 😀 \033[1m見出し\033[0m");
             else terminalFeed(&t,row,k==2 ? cols : 12 + (r*7)%59);
             if (k==3) feed(&t,"\033[0m");
         }
-        int offset = k==5 ? rows : 0;
-        assert(!offset || t.history>=rows);
+        int offset = pages>1 ? rows : 0;
+        assert(t.history>=(pages-1)*rows);
+        int direction = 1;
         NSRange selection = k==6 ? NSMakeRange(HistoryLimit*cols+4,cols*5) : NSMakeRange(0,0);
         int n = MAX(1, repeats*4096/(rows*cols));
         NSUInteger start = layer.draws;
@@ -61,6 +63,12 @@ int main(int argc, char **argv) { @autoreleasepool {
                     terminalFeed(&t,row+i%2,cols);
                 }
             }
+            // Traverse saved lines in both directions or alternate between two viewports.
+            if (k==10) {
+                offset += direction;
+                if (offset==2*rows || offset==rows) direction = -direction;
+            }
+            if (k==11 || k==12) offset = rows + (i%2 ? 0 : k==11 ? rows/2 : rows);
             [renderer draw:&t offset:offset selection:selection focused:YES];
         }
         wall=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-wall;

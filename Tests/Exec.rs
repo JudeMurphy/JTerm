@@ -148,7 +148,7 @@ fn grid_inspection_preserves_mcp_frames() {
             .unwrap();
         child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"grid","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"jutils_read","arguments":{"reads":[["head","-1","Benchmarks/Grid.m"],["rg","-nF","-m","1","VTERM_TRACKED_ROWS","Renderer.m"],["head","-1","Benchmarks/rows.py"],["rg","-nF","-m","1","sb_pushpacked","Terminal.c"]]}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"jutils_read","arguments":{"reads":[["head","-1","Benchmarks/Grid.m"],["rg","-nF","-m","1","VTERM_TRACKED_ROWS","Renderer.m"],["head","-1","Benchmarks/rows.py"],["rg","-nF","-m","1","history-step","Benchmarks/grid.py"],["rg","-nF","-m","1","sb_pushpacked_prefix","Terminal.c"],["rg","-n","-m","2","shortHistory|mixedHistory","Tests.c"]]}}}
 "#).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success() && output.stderr.is_empty());
@@ -159,7 +159,10 @@ fn grid_inspection_preserves_mcp_frames() {
     assert_eq!(inspect(launcher().arg(worker)), direct);
     assert_eq!(direct.lines().count(), 2);
     assert!(direct.contains("Measure CPU grid assembly") && direct.contains("VTERM_TRACKED_ROWS"));
-    assert!(direct.contains("Compare two Parser.c builds") && direct.contains("=pushPacked"));
+    assert!(direct.contains("Compare two Parser.c builds") && direct.contains("history-step"));
+    assert!(direct.contains("sb_pushpacked_prefix=pushPacked"));
+    assert!(direct.contains("void shortHistory") && direct.contains("void mixedHistory"));
+    assert_eq!(direct.matches(r#"\"status\":0"#).count(), 6);
 }
 
 #[test]
