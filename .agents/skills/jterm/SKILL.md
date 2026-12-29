@@ -7,6 +7,8 @@ description: Use JTerm on macOS for headless parallel jobs, streaming, dependenc
 
 ## Set up or verify a Mac
 
+The GUI shows optional permission choices on first launch. Reopen **JTerm → Permissions…** for another review. Leave approval to the user. Headless jobs and launches do not run this setup.
+
 For installation, migration or missing fast paths, follow the [shared setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) or read `~/.local/share/jude-tools/JUtils/docs/agent-setup.md` locally. For an existing install, run `python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"` if present. Older installers ignore `--check` and can write files. Verify a fresh MCP connection in the approved project. Keep normal requests on the existing connection.
 
 Use `make agent jobs` for a helper-only build. Each verified replacement takes effect on the next launch. Keep active sessions running and avoid `make clean` when installed links point into `.build`.

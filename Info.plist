@@ -12,5 +12,14 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <key>NSAppleScriptEnabled</key><true/>
+<key>NSCameraUsageDescription</key><string>Allow commands you run in JTerm to capture video from your camera.</string>
+<key>NSMicrophoneUsageDescription</key><string>Allow commands you run in JTerm to record audio from your microphone.</string>
+<key>NSAppleEventsUsageDescription</key><string>Allow scripts you run in JTerm to control the selected app.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Allow commands you run in JTerm to find and connect to devices on your local network.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Allow commands you run in JTerm to use files on your Desktop.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Allow commands you run in JTerm to use files in Documents.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Allow commands you run in JTerm to use files in Downloads.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>Allow commands you run in JTerm to use files on network drives.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Allow commands you run in JTerm to use files on removable drives.</string>
 <key>OSAScriptingDefinition</key><string>JTerm.sdef</string>
 </dict></plist>

@@ -11,6 +11,7 @@ BIN = $(APP)/Contents/MacOS/JTerm
 CHECK = .build/JTermChecks.app
 CHECK_BIN = $(CHECK)/Contents/MacOS/JTerm
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText
+FRAMEWORKS += -framework ApplicationServices -framework AVFoundation
 all: $(BIN) agent jobs
 
 .build/engine-%.a: Engine.rs Makefile rust-toolchain.toml
@@ -175,7 +176,10 @@ sanitize: .build/engine.a
 	mkdir -p .build
 	rustc --edition 2024 -O $(COMPARE_FLAGS) $< -o $@
 
+check-permissions: $(CHECK_BIN)
+	$< --check-permissions
+
 check-app: $(CHECK_BIN)
 	$<
 
-.PHONY: all agent jobs test-jobs test test-agent sanitize bench check-app
+.PHONY: all agent jobs test-jobs test test-agent sanitize bench check-app check-permissions

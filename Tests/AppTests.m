@@ -279,7 +279,45 @@ static void checkSnap(TerminalView *view, NSUInteger column) {
     }
 }
 
+static void checkPermissionSetup(App *app) {
+    [Prefs removeObjectForKey:@"ReviewedPermissions"];
+    NSAlert *alert = [app permissionAlertForLaunch:YES];
+    assert(alert);
+    finishPermissionSetup(NSAlertFirstButtonReturn);
+    assert(![app permissionAlertForLaunch:YES]);
+    assert([app permissionAlertForLaunch:NO]);
+    finishPermissionSetup(NSAlertSecondButtonReturn);
+    assert([app permissionAlertForLaunch:YES]);
+    [Prefs removeObjectForKey:@"ReviewedPermissions"];
+    [alert layout];
+    NSGridView *grid = (NSGridView *)alert.accessoryView;
+    NSView *content = alert.window.contentView;
+    [content layoutSubtreeIfNeeded];
+    assert(!alert.window.visible && NSContainsRect(content.bounds, [grid convertRect:grid.bounds toView:content]));
+    assert([alert.buttons[0].title isEqual:@"Continue"]);
+    assert([alert.buttons[1].title isEqual:@"Ask Next Time"]);
+    assert(grid.numberOfColumns == 2 && grid.frame.size.width > 300 && grid.frame.size.height > 200);
+    NSMutableSet *settings = [NSMutableSet setWithArray:@[@"Privacy_FilesAndFolders", @"Privacy_Automation", @"Privacy_AllFiles"]];
+    if (@available(macOS 15.0, *)) [settings addObject:@"Privacy_LocalNetwork"];
+    NSMutableSet *requests = [NSMutableSet setWithArray:@[@"Privacy_ScreenCapture", @"Privacy_ListenEvent",
+        @"Privacy_Accessibility", @"Privacy_Camera", @"Privacy_Microphone"]];
+    for (NSInteger row = 0; row < grid.numberOfRows; ++row) {
+        NSButton *button = (NSButton *)[grid cellAtColumnIndex:1 rowIndex:row].contentView;
+        assert(button.target == app && [app respondsToSelector:button.action]);
+        NSMutableSet *group = button.action == @selector(openPrivacy:) ? settings : requests;
+        assert(button.action == @selector(openPrivacy:) || button.action == @selector(requestPermission:));
+        assert([group containsObject:button.identifier]);
+        [group removeObject:button.identifier];
+    }
+    assert(!settings.count && !requests.count && alert.buttons.count == 2);
+    for (NSString *key in @[@"NSCameraUsageDescription", @"NSMicrophoneUsageDescription",
+                             @"NSAppleEventsUsageDescription", @"NSLocalNetworkUsageDescription"])
+        assert([NSBundle.mainBundle.infoDictionary[key] length]);
+    fprintf(stderr,"Permission setup checked without requesting access\n");
+}
+
 static void runChecks(App *app) {
+    [Prefs setBool:YES forKey:@"ReviewedPermissions"];
     [TerminalView checkCloseWithPendingSubtitle];
     [Prefs setBool:NO forKey:@"Restore"];
     [Prefs setBool:NO forKey:@"SaveText"];
@@ -790,6 +828,7 @@ int main(void) {
         [NSApplication sharedApplication];
         App *app = [App new];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        runChecks(app);
+        checkPermissionSetup(app);
+        if (![NSProcessInfo.processInfo.arguments containsObject:@"--check-permissions"]) runChecks(app);
     }
 }

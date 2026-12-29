@@ -1,4 +1,6 @@
 #import <QuartzCore/QuartzCore.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <AVFoundation/AVFoundation.h>
 #import "Renderer.h"
 #import "Session.h"
 #import "Profiles.h"
@@ -884,6 +886,7 @@ static NSMenu *submenu(NSString *title) {
     NSMenu *app = submenu(@"JTerm");
     [app addItemWithTitle:@"About JTerm" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [app addItemWithTitle:@"Settings…" action:@selector(settings:) keyEquivalent:@","].target = self;
+    [app addItemWithTitle:@"Permissions…" action:@selector(permissions:) keyEquivalent:@""].target = self;
     [app addItem:NSMenuItem.separatorItem];
     [app addItemWithTitle:@"Hide JTerm" action:@selector(hide:) keyEquivalent:@"h"];
     [app addItemWithTitle:@"Quit JTerm" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -940,6 +943,100 @@ static NSMenu *submenu(NSString *title) {
     [window addItemWithTitle:@"Next Tab" action:@selector(selectNextTab:) keyEquivalent:@"}"];
     if ([Prefs boolForKey:@"Restore"]) [self restoreLayout:[Prefs arrayForKey:@"LastLayout"]];
     if (!_windows.count) [self newWindow:nil];
+    [self permissions:nil];
+}
+
+- (void)requestPermission:(NSButton *)sender {
+    NSString *pane = sender.identifier;
+    if ([pane isEqual:@"Privacy_Accessibility"] && !AXIsProcessTrusted()) {
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
+        return;
+    }
+    if ([pane isEqual:@"Privacy_ScreenCapture"] && !CGPreflightScreenCaptureAccess()) {
+        if (CGRequestScreenCaptureAccess()) return;
+    }
+    if ([pane isEqual:@"Privacy_ListenEvent"] && !CGPreflightListenEventAccess()) {
+        if (CGRequestListenEventAccess()) return;
+    }
+    AVMediaType media = [pane isEqual:@"Privacy_Camera"] ? AVMediaTypeVideo :
+                        [pane isEqual:@"Privacy_Microphone"] ? AVMediaTypeAudio : nil;
+    if (media && [AVCaptureDevice authorizationStatusForMediaType:media] == AVAuthorizationStatusNotDetermined) {
+        [AVCaptureDevice requestAccessForMediaType:media completionHandler:^(BOOL allowed) {}];
+        return;
+    }
+    [self openPrivacy:sender];
+}
+
+- (void)openPrivacy:(NSButton *)sender {
+    NSString *pane = sender.identifier;
+    NSString *base = @"x-apple.systempreferences:com.apple.preference.security";
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingFormat:@"?%@",pane]];
+    if (![NSWorkspace.sharedWorkspace openURL:url])
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:base]];
+}
+
+- (NSAlert *)permissionAlertForLaunch:(BOOL)launch {
+    if (launch && [Prefs boolForKey:@"ReviewedPermissions"]) return nil;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Which permissions should JTerm have?";
+    alert.informativeText = @"All access is optional and may extend to commands you run. "
+        @"macOS may ask about folders, devices or other apps only when you first use them. "
+        @"Change access later in System Settings → Privacy & Security.";
+    [alert addButtonWithTitle:@"Continue"];
+    [alert addButtonWithTitle:@"Ask Next Time"];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSArray *entry in @[
+        @[@"Files & Folders", @"Use protected folders and drives", @"Privacy_FilesAndFolders"],
+        @[@"Local Network", @"Find nearby devices and servers", @"Privacy_LocalNetwork"],
+        @[@"Automation", @"Send commands to other apps", @"Privacy_Automation"],
+        @[@"Full Disk Access", @"Read private data including Mail and Messages", @"Privacy_AllFiles"],
+        @[@"Accessibility", @"Control other apps and their windows", @"Privacy_Accessibility"],
+        @[@"Screen Recording", @"Capture what appears on your screen", @"Privacy_ScreenCapture"],
+        @[@"Input Monitoring", @"Observe keystrokes in other apps", @"Privacy_ListenEvent"],
+        @[@"Camera", @"Capture video", @"Privacy_Camera"],
+        @[@"Microphone", @"Record audio", @"Privacy_Microphone"]
+    ]) {
+        if ([entry[2] isEqual:@"Privacy_LocalNetwork"]) {
+            if (@available(macOS 15.0, *)) {} else continue;
+        }
+        BOOL settings = [@[@"Privacy_FilesAndFolders", @"Privacy_LocalNetwork", @"Privacy_Automation",
+                           @"Privacy_AllFiles"] containsObject:entry[2]];
+        NSString *title = settings ? @"Settings…" : @"Request…";
+        NSButton *button = [NSButton buttonWithTitle:title target:self
+            action:settings ? @selector(openPrivacy:) : @selector(requestPermission:)];
+        button.identifier = entry[2];
+        button.accessibilityLabel = [NSString stringWithFormat:@"%@ %@",title,entry[0]];
+        NSTextField *name = [NSTextField labelWithString:entry[0]];
+        name.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
+        NSTextField *detail = [NSTextField labelWithString:entry[1]];
+        detail.textColor = NSColor.secondaryLabelColor;
+        detail.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+        NSStackView *text = [NSStackView stackViewWithViews:@[name,detail]];
+        text.orientation = NSUserInterfaceLayoutOrientationVertical;
+        text.alignment = NSLayoutAttributeLeading;
+        text.spacing = 1;
+        [rows addObject:@[text,button]];
+    }
+    NSGridView *grid = [NSGridView gridViewWithViews:rows];
+    grid.columnSpacing = 20;
+    grid.rowSpacing = 9;
+    grid.yPlacement = NSGridCellPlacementCenter;
+    [grid setFrameSize:grid.fittingSize];
+    alert.accessoryView = grid;
+    return alert;
+}
+
+static void finishPermissionSetup(NSModalResponse response) {
+    [Prefs setBool:response == NSAlertFirstButtonReturn forKey:@"ReviewedPermissions"];
+}
+
+- (void)permissions:(id)sender {
+    NSWindow *window = self.active.window ?: _windows.anyObject;
+    if (!window || window.attachedSheet) return;
+    NSAlert *alert = [self permissionAlertForLaunch:sender == nil];
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        finishPermissionSetup(response);
+    }];
 }
 
 - (void)newWindow:(id)sender { [self openWindow:nil state:nil]; }
@@ -1262,11 +1359,12 @@ static NSMenu *submenu(NSString *title) {
     }
     NSString *text = self.directParameter;
     if (text.length) {
-        if (![[target session] canQueue:[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+1]) {
+        Session *session = ((TerminalView *)target).session;
+        if (![session canQueue:[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+1]) {
             self.scriptErrorNumber = -1712;
             return nil;
         }
-        [[target session] send:[text stringByAppendingString:@"\r"]];
+        [session send:[text stringByAppendingString:@"\r"]];
     }
     return target;
 }

@@ -29,6 +29,14 @@ The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the 
 
 </details>
 
+## First launch permissions
+
+The first time you open the JTerm app, choose which permissions you want to review. **Continue** dismisses setup without granting anything else. **Ask Next Time** brings it back on the next launch. Reopen it from **JTerm → Permissions…**.
+
+Use **Request…** for Accessibility, Screen Recording, Input Monitoring, Camera or Microphone. macOS decides whether to prompt or direct you to settings. **Settings…** opens the privacy controls for Files & Folders, Full Disk Access, Automation and, on macOS 15 or later, Local Network. Some entries appear only after a command needs access to a folder, another app or a network device.
+
+Commands run in JTerm may share its access. Full Disk Access can expose private messages and mail. Input Monitoring can expose keystrokes outside JTerm. You can use the terminal without enabling either permission. The headless tools never display this setup.
+
 ## Build and run
 
 The [universal build](../Makefile) targets **macOS 11 or later** on Metal-capable Intel and Apple Silicon Macs. Both slices are native and require no Rosetta. Runtime tests used an M4 on macOS 26.6.2. Intel GPUs, other Apple Silicon chips and earlier macOS versions remain untested.
@@ -537,7 +545,8 @@ When refreshing results, replace the headline, chart and tables together. Show o
 | `make test-agent` | Launcher arguments, binary streams, working directory, environment, closed input, signals, status, launch errors and 32 concurrent clients |
 | `make test-jobs` | Background queues, cancellation, stream ordering, binary logs, malformed requests, disconnects, dependencies and 100 queued tasks |
 | `make sanitize` | AddressSanitizer and UndefinedBehaviorSanitizer across 100 engine lifecycles, 100,000 fragmented inputs and 7,700 resizes |
-| `make check-app` | Temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
+| `make check-permissions` | Offscreen setup sheet, choice routing and launch preferences without requesting any permissions |
+| `make check-app` | Permission setup, temporary AppKit windows, inline Find, real shells, AppleScript, profiles, tabs, splits and restoration, with user shell startup files disabled |
 | `bash Tests/Leaks.sh` | Standalone engine, change in leaks over 30 window lifecycles and a full test-process scan |
 
 The universal build reported **zero leaked bytes** at engine exit, across 30 window lifecycles and in the full test process with Apple Development signing. Ad hoc builds can still trigger App Intents connection leaks on macOS 26.6.2. See the [leak reports](../Verification.md#leak-retest) for the scope of these results.
