@@ -235,6 +235,62 @@ static void compactHistory(void) {
     terminalFree(&t);
 }
 
+// A cursor observer can replace the parser after the text or after CR.
+typedef struct { VTerm *vt; int remaining, controls; } CursorObserver;
+
+static int collectControl(unsigned char c, void *user) {
+    CursorObserver *o = user;
+    o->controls = (o->controls<<8) | c;
+    return 1;
+}
+
+static int changeParser(VTermPos pos, VTermPos old, int visible, void *user) {
+    CursorObserver *o = user;
+    static const VTermParserCallbacks sink = { .control=collectControl };
+    if (!--o->remaining) vterm_parser_set_callbacks(o->vt,&sink,o);
+    return 1;
+}
+
+static void lineEndCallbacks(void) {
+    const VTermScreenCallbacks cb = { .movecursor=changeParser };
+    for (int at=1; at<=2; at++) {
+        terminalInit(&t,2,8);
+        CursorObserver o = { .vt=t.vt, .remaining=at };
+        vterm_screen_set_callbacks(t.screen,&cb,&o);
+        FEED("ok\r\n");
+        assert(o.controls==(at==1 ? 0x0d0a : 0x0a));
+        terminalFree(&t);
+    }
+}
+
+// Compare a compact row with one expanded between writes, including run and width limits.
+static void compactEdits(void) {
+    const int widths[] = {2,3,4,10,11,12,80,512,513};
+    const char *const parts[] = {
+        "A","\033[1mB","\033[3mC","\033[9mD","\033[4mE","\033[7mF","\033[31mG","\033[22mH","\033[24mI",
+        "\033[0m\r\n","part","ial","\033[44m\033[K","\033[0m\r\n","x","\033[32my","\033[0m\r\n",
+        "more","\033[2;2H","\033[0K","\033[1;1H\033[1\"qABC","\033[0\"qxyz","\033[1;1H\033[?2K",
+        "\033[2;1Habc","\033[32md","\033[0m\rZ","\033[2@","\033[3;1He","\xcc\x81界",
+        "\033[1;1H\033[2Kplain","\033#6","\033#5","\033[?1049hOther","\033[?1049l",
+        "\033[4;1H\r\n","\033[31mred","\033[0m\r\n","trailing","\033[32m tail"
+    };
+    for (int i=0; i<sizeof widths/sizeof *widths; i++) {
+        Terminal expanded;
+        terminalInit(&t,4,widths[i]);
+        terminalInit(&expanded,4,widths[i]);
+        for (int j=0; j<sizeof parts/sizeof *parts; j++) {
+            terminalFeed(&t,parts[j],strlen(parts[j]));
+            terminalFeed(&expanded,parts[j],strlen(parts[j]));
+            for (int r=0; r<4; r++) assert(vterm_screen_row(expanded.screen,r));
+        }
+        terminalResize(&t,6,17);
+        terminalResize(&expanded,6,17);
+        sameScreen(&t,&expanded);
+        terminalFree(&expanded);
+        terminalFree(&t);
+    }
+}
+
 static void packedRuns(void) {
     terminalInit(&t,2,16);
     FEED("a\033[1;3;5;7;9;14;21;73mBC\033[0mdefghijklmno\033[7mP\r\n\r\n");
@@ -281,6 +337,8 @@ static void tests(void) {
             buf[i] = c;
             assert(ascii_run(buf,96) == (c < 32 || c >= 127 ? i : 96));
             assert(ascii_run(buf,i) == i);
+            for (int len=8; len<16 && i<len; len++)
+                assert(ascii_run(buf,len) == (c < 32 || c >= 127 ? i : len));
         }
     }
     terminalInit(&t, 6, 16);
@@ -699,6 +757,8 @@ int main(int argc, char **argv) {
     encodedControls();
     splitCharacters();
     compactHistory();
+    lineEndCallbacks();
+    compactEdits();
     packedRuns();
     scrollReuse();
     tests();

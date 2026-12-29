@@ -99,6 +99,22 @@ static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, 
     return used;
 }
 
+static bool reserveRow(Terminal *t, size_t size) {
+    if (t->unpackedSize >= size) return true;
+    void *p = realloc(t->unpacked,size);
+    if (!p) return false;
+    t->unpacked = p;
+    t->unpackedSize = size;
+    return true;
+}
+
+static int pushPacked(int cols, const void *cells, size_t size, bool reverse, void *ctx) {
+    Terminal *t = ctx;
+    if (cols < 3 || cols > 512 || size <= (size_t)cols || size >= cols*CellBytes || (size-cols)%CellBytes) return 0;
+    if (t->limit && !reserveRow(t,cols*CellBytes)) return 0;
+    return saveLine(t,cols,cells,size,reverse,PackedCells);
+}
+
 static int push(int cols, const void *cells, size_t size, bool reverse, void *ctx) {
     Terminal *t = ctx;
     unsigned char packed[1024];
@@ -110,13 +126,7 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
             n = packRow(cells,cols,packed,sizeof packed,sizeof(uint32_t));
             format = WidePackedCells;
         }
-        if (n && n<size) {
-            if (t->unpackedSize<size) {
-                void *p = realloc(t->unpacked,size);
-                if (p) { t->unpacked=p; t->unpackedSize=size; }
-            }
-            if (t->unpackedSize>=size) return saveLine(t,cols,packed,n,reverse,format);
-        }
+        if (n && n<size && reserveRow(t,size)) return saveLine(t,cols,packed,n,reverse,format);
     }
     return saveLine(t,cols,cells,size,reverse,RawCells);
 }
@@ -252,7 +262,7 @@ static int queryColor(int command, VTermStringFragment s, void *ctx) {
 
 void terminalInit(Terminal *t, int rows, int cols) {
     static const VTermScreenCallbacks callbacks = {
-        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_popline=pop, .sb_clear=clearHistory
+        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_pushpacked=pushPacked, .sb_popline=pop, .sb_clear=clearHistory
     };
     static const unsigned palette[] = {
         0x232936, 0xFF7988, 0x72DCB0, 0xF7CD7F, 0x83AFFF, 0xCA9CFF, 0x60D8E9, 0xCDD6E4,

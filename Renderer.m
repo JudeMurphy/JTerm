@@ -6,6 +6,20 @@ typedef struct {
     uint16_t x, y;
     uint32_t ink, paper, style;
 } Cell;
+
+static inline Cell baseCell(Terminal *t, VTermScreenCell src) {
+    return (Cell){ .x=UINT16_MAX,
+        .ink=terminalRGB(t,src.attrs.reverse ? src.bg : src.fg),
+        .paper=terminalRGB(t,src.attrs.reverse ? src.fg : src.bg),
+        .style=(src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0) };
+}
+
+static inline void paintCursor(Terminal *t, Cell *c) {
+    if (t->cursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) c->style |= 4;
+    else if (t->cursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) c->style |= 8;
+    else { c->paper = t->cursor; c->ink = t->background; }
+}
+
 typedef struct {
     uint32_t left, top, width, height, cols, rows, background, cursor;
 } Layout;
@@ -232,11 +246,32 @@ retry:
                 }
             }
         }
-        int end = t->cols;
-        if (plain) {
-            int blank = vterm_screen_blank_start(t->screen,row);
-            if (blank < end) end = blank+1;
+        if (!selected) {
+            VTermScreenCell style = {0};
+            int used;
+            const unsigned char *text = vterm_screen_ascii_row(t->screen,row,&used,&style);
+            if (text) {
+                Cell *line = cells + r*t->cols;
+                Cell base = baseCell(t,style);
+                const uint32_t *atlas = _ascii[style.attrs.bold + 2*style.attrs.italic];
+                int col;
+                for (col=0; col<used; col++) {
+                    uint32_t pos = text[col] == ' ' ? UINT16_MAX : atlas[text[col]];
+                    if (!pos) break;
+                    line[col] = base;
+                    line[col].x = (uint16_t)pos;
+                    line[col].y = pos >> 16;
+                }
+                // A missing glyph takes the normal path, including atlas reset.
+                if (col == used) {
+                    for (; col<t->cols; col++) line[col] = base;
+                    if (caret >= 0 && caret < t->cols) paintCursor(t,&line[caret]);
+                    continue;
+                }
+            }
         }
+        int blankStart = selected ? t->cols : vterm_screen_blank_start(t->screen,row);
+        int end = blankStart < t->cols ? blankStart+1 : t->cols;
         for (int col=0; col<end; col++) {
             VTermScreenCell src = terminalCell(t,row,col);
             Cell *c = &cells[r*t->cols+col];
@@ -245,20 +280,12 @@ retry:
                 if (c->x != UINT16_MAX) c->x += _width;
                 continue;
             }
-            c->x = UINT16_MAX;
-            c->y = 0;
-            c->ink = terminalRGB(t,src.attrs.reverse ? src.bg : src.fg);
-            c->paper = terminalRGB(t,src.attrs.reverse ? src.fg : src.bg);
-            c->style = (src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0);
+            *c = baseCell(t,src);
             if (NSLocationInRange(start+col,selection)) {
                 c->paper = t->selection;
                 c->ink = 0xFFFFFF;
             }
-            if (col == caret) {
-                if (t->cursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) c->style |= 4;
-                else if (t->cursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) c->style |= 8;
-                else { c->paper = t->cursor; c->ink = t->background; }
-            }
+            if (col == caret && col < blankStart) paintCursor(t,c);
             if (!src.attrs.conceal && src.chars[0] && src.chars[0] != ' ' && src.chars[0] != UINT32_MAX) {
                 unsigned slot = 0;
                 if (src.chars[0] < 128 && !src.chars[1] && src.width == 1)
@@ -280,6 +307,7 @@ retry:
             Cell blank = line[end-1];
             for (int col=end; col<t->cols; col++) line[col] = blank;
         }
+        if (caret >= blankStart && caret < t->cols) paintCursor(t,&cells[r*t->cols+caret]);
     }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
     if (!drawable) return;

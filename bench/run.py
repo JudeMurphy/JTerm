@@ -5,6 +5,7 @@ import hashlib
 import os
 import platform
 import random
+import re
 import select
 import shutil
 import statistics as st
@@ -16,6 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BASE = "28aa1affdf220fcdba50c30bca38237f96ff5073"
+STUDY = "efaa6cb1550d22cf02c31c7dca3630c16330962f"
 PINS = ["d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
         "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca"]
 rng = random.Random(29047)
@@ -26,17 +28,18 @@ def run(*args, **kw):
     return sp.run(args, check=True, **kw)
 
 
-def compile_core(label, source, screen, extra=()):
+def compile_core(label, source, screen, extra=(), *, feed=True, reader=True):
     flags = ["clang", "-O3", "-flto", "-fstack-protector-strong", "-I.",
              "-I"+str(source), "-I"+str(source/"vendor/include"), "-I"+str(source/"vendor/src")]
     core = [source/"Terminal.c", screen, *(p for p in sorted((source/"vendor/src").glob("*.c"))
                                         if p.name != "screen.c"), "engine.a"]
-    run(*flags, HERE/"Feed.c", *core, *extra, "-o", label+"-feed")
-    if not extra:
+    if feed:
+        run(*flags, HERE/"Feed.c", *core, *extra, "-o", label+"-feed")
+    if reader:
         run(*flags, "-fobjc-arc", "-framework", "Cocoa", HERE/"Reader.m", *core, "-o", label+"-reader")
 
 
-def blood(tmp, archives):
+def blood(tmp, archives, source):
     if platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 15:
         raise SystemExit("Blood requires Apple silicon and macOS 15 or later")
     for name, archive, pin in zip(["kit", "src"], archives, PINS):
@@ -57,7 +60,7 @@ def blood(tmp, archives):
     run(*sandbox, tmp/"kit/blood", "build", "apps/vt49", "--release", "--emit", "staticlib",
         "--emit-header", tmp/"v.h", "-o", tmp/"libvt.a", cwd="src", env=env)
     marker = "    for(int col = rect.start_col; col < end; col++, cell++) {\n\n      if(selective"
-    text = (ROOT/"vendor/src/screen.c").read_text()
+    text = (source/"vendor/src/screen.c").read_text()
     if text.count(marker) != 1:
         raise ValueError("Row erase implementation changed")
     call = """    _Static_assert(sizeof(ScreenCell)==36 && offsetof(ScreenCell,pen)==24 && sizeof(ScreenPen)==12,"layout");
@@ -69,7 +72,7 @@ def blood(tmp, archives):
     }
 """
     Path("trial.c").write_text('#include "v.h"\n'+text.replace(marker, call+marker))
-    compile_core("trial", ROOT, "trial.c", ["-DWITH_BLOOD", "libvt.a"])
+    compile_core("trial", source, "trial.c", ["-DWITH_BLOOD", "libvt.a"], reader=False)
     return sandbox
 
 
@@ -118,13 +121,24 @@ def readers(arms, jobs, cases, pairs, detail=False):
 
 
 def feeds(arms, name, modes=(0, 0), sandbox=(), chunk=4096):
+    def sample(j, mode):
+        prefix = sandbox if arms[j] == "trial" else []
+        data = run(*prefix, "./"+arms[j]+"-feed", "rec/"+name, str(chunk),
+                   str(mode), stdout=sp.PIPE).stdout
+        line, cells = data.split(b"\n", 1)
+        if mode:
+            history = int.from_bytes(cells[:8], sys.byteorder)
+            if history > 4970 or len(cells) != 8*(3+(history+30)*60*6):
+                raise ValueError(f"{arms[j]} returned an incomplete resized grid for {name}")
+        return line, cells
+
+    # Mode zero measures RSS without allocating the result grid. Verify it separately.
+    if not any(modes) and sample(0, 1)[1] != sample(1, 1)[1]:
+        raise ValueError(f"{name} changed resized state between {arms[0]} and {arms[1]}")
     rates = [[], []]
     for first in rng.sample([0, 1]*15, 30):
         for j in (first, 1-first):
-            prefix = sandbox if arms[j] == "trial" else []
-            data = run(*prefix, "./"+arms[j]+"-feed", "rec/"+name, str(chunk),
-                       str(modes[j]), stdout=sp.PIPE).stdout
-            line, cells = data.split(b"\n", 1)
+            line, cells = sample(j, modes[j])
             rates[j].append(list(map(float, line.split())))
             if j == first:
                 reference = cells
@@ -137,30 +151,49 @@ def feeds(arms, name, modes=(0, 0), sandbox=(), chunk=4096):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blood", nargs=2, metavar=("KIT", "SOURCE"), type=Path)
-    parser.add_argument("--reader", action="store_true", help="compare PTY reader contention only")
+    parser.add_argument("--reader", nargs="?", metavar="COMMIT", const="44687668368272e44e4faa5e2e0201e473c7b5ab",
+                        help="compare PTY readers with a trusted local commit (default 4468766)")
     args = parser.parse_args()
+    if args.reader is not None and not re.fullmatch("[0-9a-fA-F]{7,40}", args.reader):
+        parser.error("--reader takes a commit ID")
     if args.reader and args.blood:
         parser.error("--reader and --blood measure different layers")
     archives = [x.resolve() for x in args.blood or []]
     with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
         tmp = Path.cwd()
         run(sys.executable, "-I", HERE/"capture.py")
-        revision = "44687668368272e44e4faa5e2e0201e473c7b5ab" if args.reader else BASE
-        run("git", "archive", revision, "-o", tmp/"base.tar", cwd=ROOT)
-        base = tmp/"base"
-        base.mkdir()
-        run("tar", "-xf", "base.tar", "-C", base)
-        run("rustc", "--edition", "2024", "-O", "-C", "panic=abort", "-C", "lto=fat",
-            "-C", "codegen-units=1", "--crate-type", "staticlib", "Engine.rs", "-o", tmp/"engine.a", cwd=ROOT)
+        revision = run("git", "rev-parse", "--verify", (args.reader or BASE)+"^{commit}",
+                       cwd=ROOT, text=True, stdout=sp.PIPE).stdout.strip()
+
+        def extract(label, commit):
+            source = tmp/label
+            source.mkdir()
+            archive = tmp/(label+".tar")
+            run("git", "archive", commit, "-o", archive, cwd=ROOT)
+            run("tar", "-xf", archive, "-C", source)
+            return source
+
+        def engine(source):
+            run("rustc", "--edition", "2024", "-O", "-C", "panic=abort", "-C", "lto=fat",
+                "-C", "codegen-units=1", "--crate-type", "staticlib", "Engine.rs", "-o", tmp/"engine.a", cwd=source)
+
+        base = extract("base", revision)
+        engine(base)
+        compile_core("base", base, base/"vendor/src/screen.c", feed=not args.reader)
         if args.reader:
-            for label, source in [("base", base), ("trial", ROOT)]:
-                compile_core(label, source, source/"vendor/src/screen.c")
-            print("PTY wall (median, p95) ms: 4468766 / trial, 100 pairs, median CPU and key echo")
+            engine(ROOT)
+            compile_core("trial", ROOT, ROOT/"vendor/src/screen.c", feed=False)
+            print(f"PTY wall (median, p95) ms: {revision} / trial, 100 pairs, median CPU and key echo")
             for n in (1, 10, 30):
                 readers(["base", "trial"], n, range(6), 100, detail=True)
             return
-        for label, source, screen in [("base", base, base), ("A", ROOT, base), ("AB", ROOT, ROOT)]:
-            compile_core(label, source, screen/"vendor/src/screen.c")
+
+        # Only the two original revisions have interchangeable screen implementations.
+        study = extract("study", STUDY)
+        engine(study)
+        compile_core("A", study, base/"vendor/src/screen.c")
+        compile_core("AB", study, study/"vendor/src/screen.c")
+        print(f"Historical comparison: {BASE} / {STUDY}")
         print("Session (median, p95) ms: A / AB")
         for n in (1, 8, 30):
             readers(["A", "AB"], n, range(4), 300)
@@ -172,7 +205,7 @@ def main():
         for name in names[:5]:
             feeds(["A", "AB"], name)
         if archives:
-            sandbox = blood(tmp, archives)
+            sandbox = blood(tmp, archives, study)
             print("Row erase: AB / Blood")
             for name in names[:5]:
                 feeds(["AB", "trial"], name, (1, 1), sandbox)
@@ -186,6 +219,12 @@ def main():
                 Path("rec", name).write_bytes(stream)
                 for chunk in (1, 4096, 65536):
                     feeds(["base", "trial"], name, (1, 2), sandbox, chunk)
+
+        engine(ROOT)
+        compile_core("current", ROOT, ROOT/"vendor/src/screen.c", reader=False)
+        print("Engine only (MB/s, resize ms, peak MiB): AB / current")
+        for name in names:
+            feeds(["AB", "current"], name)
 
 
 if __name__ == "__main__":

@@ -53,11 +53,24 @@ fn ascii(bytes: &[u8]) -> usize {
             return 16 * i + n;
         }
     }
-    blocks.len() * 16
-        + tail
+    let mut offset = blocks.len() * 16;
+    let mut rest = tail;
+    if let Some((first, last)) = tail.split_first_chunk::<8>() {
+        // A carry or borrow can only propagate past an already invalid byte.
+        let word = u64::from_le_bytes(*first);
+        let ones = 0x0101_0101_0101_0101;
+        let bad = (word | word.wrapping_sub(32 * ones) | word.wrapping_add(ones)) & (128 * ones);
+        if bad != 0 {
+            return offset + bad.trailing_zeros() as usize / 8;
+        }
+        offset += 8;
+        rest = last;
+    }
+    offset
+        + rest
             .iter()
             .position(|&b| !printable(b))
-            .unwrap_or(tail.len())
+            .unwrap_or(rest.len())
 }
 
 /// # Safety

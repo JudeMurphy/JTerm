@@ -123,6 +123,7 @@ $(BIN) $(CHECK_BIN): $(CORE) $(HEADERS) *.m *.metal JTerm.sdef Info.plist JTerm.
 
 test: .build/test .build/reference .build/reader-test .build/render/test .build/render/typing .build/compare-test test-agent test-jobs
 	python3 -I Tests/Publish.py
+	python3 -I Tests/Benchmark.py
 	.build/reference --check
 	.build/test
 	.build/reader-test

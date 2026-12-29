@@ -1,5 +1,6 @@
 #include "vterm_internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -277,6 +278,18 @@ static void wrapline(VTermState *state)
   state->lineinfo[state->pos.row].continuation = 1;
 }
 
+#ifndef M4TERM_REFERENCE
+static const VTermParserCallbacks parser_callbacks;
+static __attribute__((always_inline)) int on_control(unsigned char control, void *user);
+
+static bool state_parser_active(const VTermState *state)
+{
+  const VTerm *vt = state->vt;
+  return vt->parser.callbacks == &parser_callbacks && vt->parser.cbdata == state &&
+         vt->parser.state == NORMAL && !vt->parser.in_esc;
+}
+#endif
+
 static int on_text(const char bytes[], size_t len, void *user)
 {
   VTermState *state = user;
@@ -317,6 +330,14 @@ static int on_text(const char bytes[], size_t len, void *user)
       else
         state->pos.col++;
       updatecursor(state, &oldpos, 0);
+      // A cursor callback can replace the parser after either cursor move.
+      if(count <= INT_MAX-2 && len-count >= 2 && bytes[count] == '\r' && bytes[count+1] == '\n' &&
+         state_parser_active(state)) {
+        on_control('\r', state);
+        if(!state_parser_active(state)) return count + 1;
+        on_control('\n', state);
+        return count + 2;
+      }
       return count;
     }
   }

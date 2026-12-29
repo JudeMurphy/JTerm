@@ -7,7 +7,9 @@ static BOOL forceFull;
 #define terminalCell(...) (visits++, terminalCell(__VA_ARGS__))
 #define vterm_screen_row_stamp(...) (forceFull ? 0 : vterm_screen_row_stamp(__VA_ARGS__))
 #define vterm_screen_blank_start(...) (forceFull ? INT_MAX : vterm_screen_blank_start(__VA_ARGS__))
+#define vterm_screen_ascii_row(...) (forceFull ? NULL : vterm_screen_ascii_row(__VA_ARGS__))
 #import "../Renderer.m"
+#undef vterm_screen_ascii_row
 #undef vterm_screen_blank_start
 #undef vterm_screen_row_stamp
 #undef terminalCell
@@ -130,6 +132,10 @@ int main(void) { @autoreleasepool {
     size_t selected = compareSelection(renderer,full,&t,0,NO,NSMakeRange(HistoryLimit*10+8,5));
     if (selected > 20)
         return fprintf(stderr,"Read %zu cells for a selection across two rows\n",selected),1;
+    const char *repaint = "\033[H9876543210\r\njihgfedcba\r\nJIHGFEDCBA\r\n9876543210";
+    terminalFeed(&t,repaint,strlen(repaint));
+    size_t repainted = compareFrame(renderer,full,&t,0,YES);
+    if (repainted) return fprintf(stderr,"Converted %zu cells for four cached ASCII rows\n",repainted),1;
     // A second grid can have the same byte count but cover fewer rows.
     Terminal wide;
     terminalInit(&wide,2,20);
@@ -137,6 +143,16 @@ int main(void) { @autoreleasepool {
     for (int i=0; i<3; i++) compareFrame(renderer,full,&wide,0,NO);
     compareFrame(renderer,full,&t,0,NO);
     terminalFree(&wide);
+    // A cursor on the first erased cell must not be copied across the tail.
+    Terminal cursorTail;
+    terminalInit(&cursorTail,4,10);
+    const char *tail[] = { "\033[2J\033[H\033[31mA\033[0m", "\033[9G\033[5 q" };
+    for (int i=0; i<2; i++) {
+        terminalFeed(&cursorTail,tail[i],strlen(tail[i]));
+        size_t reads = compareFrame(renderer,full,&cursorTail,0,YES);
+        if (reads > 5) return fprintf(stderr,"Read %zu cells including an erased cursor row\n",reads),1;
+    }
+    terminalFree(&cursorTail);
     const char *changes[] = {
         "\033[2;2H\033[31mz", "\033[5 q\033[3;4H", "\033[?5h", "\033[?5l", "\033[2;2H\033[K",
         "\033[3;1H\033[4h+\033[4l", "\033[?1049hother", "\033[?1049l", "\033[1;1H界🍏",

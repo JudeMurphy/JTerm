@@ -40,9 +40,9 @@ JTerm answers fastest here and waits with the least memory. Ghostty is faster wi
 
 A terminal counts as faster only with a 5% better median and at least 22 of 31 rounds won. Everything closer is a tie. The other output rows are 512 KiB each. Every terminal kept its own default window size. Launch times include a new home folder each time, and iTerm2 first asked to be moved to Applications. Memory is the footprint macOS reports for one tab. Apple Terminal is missing because it could not be tested on its own. [All rows and p95 values](Benchmarks/terminals-2026-12-26.csv)
 
-The table shows the version before the current one. Both versions side by side on the same busy Mac, 31 rounds in random order:
+We also compared the two builds from that test period on the same busy Mac in 31 randomized rounds.
 
-| | Before | Now | Rounds won |
+| | Earlier build | Later build | Rounds won |
 |---|---:|---:|---:|
 | CPU per MB of output (ms) | 22.9 | 14.2 | 29 of 31 |
 | Memory right after 44 MiB of output (MiB) | 487 | 373 | 31 of 31 |
@@ -52,11 +52,13 @@ The table shows the version before the current one. Both versions side by side o
 
 Plain, colored, UTF-8 and emoji output, full screen redraw and the reply to a cursor query were ties. The other terminals did not run beside the new version, so compare these numbers only with each other.
 
-### Preparing the terminal grid
+### Parsing and drawing terminal output
 
-On a 164 × 48 grid, a one-line edit took **0.73 µs** to parse and prepare for drawing, down from 10.94 µs. Scrolling in one new line took **2.99 µs**, down from 11.43 µs. JTerm reuses cells for rows that stayed the same, even when those rows moved on screen. All 31 pairs improved in both cases.
+JTerm now keeps common ASCII rows as text with their colors until a cell needs editing. The [parser benchmark](docs/guide.md#compact-ascii-rows) took **2.33 ms for 8 MiB** of plain logs, down from 4.47 ms. Ghostty VT 1.1.0 took 4.24 ms on the same input. Ghostty still handled single lines faster with full scrollback. One-character progress updates slowed by 5% in JTerm.
 
-With 30 processes, the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took **316 ms**, down from 395 ms, including launch and exit. The comparison used `f971625` and this revision on an M3 Ultra. It measures CPU work with Metal buffers and excludes GPU presentation and display latency.
+A full repaint on a 164 × 48 grid took **5.87 µs**, down from 35.00 µs. A one-line edit took **0.23 µs**, down from 0.69 µs. With 30 processes the whole [offscreen benchmark](docs/guide.md#offscreen-grid-preparation) took **345 ms**, down from 370 ms, including launch and exit. Scrollback was effectively unchanged. Timing excludes GPU presentation and display latency.
+
+These December 29 tests compare `8d04494` and this revision on an M3 Ultra. They measure parsing and grid preparation separately. The terminal comparisons above used earlier builds.
 
 ## Why use JTerm
 
@@ -110,17 +112,19 @@ Run a single command directly. For several short file reads, use one [JUtils](ht
 
 When five PTY readers each have at least 8 KiB buffered and need more input, JTerm lets macOS wake the readers for the next millisecond. This gives the writers more CPU time. An idle tab never counts toward the threshold.
 
-Median milliseconds on an M3 Ultra with macOS 27.0.1, from 100 randomized pairs per case against [4468766](https://github.com/JudeMurphy/JTerm/commit/44687668368272e44e4faa5e2e0201e473c7b5ab). Each cell shows the previous build → this build. CPU is the terminal process alone, summed across threads.
+For the compact row change alone, we compared `8d04494` to this build. Median milliseconds from 100 randomized pairs on the M3 Ultra with macOS 27.0.1 follow. Wall time ends after delivery through the parser and excludes drawing. CPU measures the terminal process across all its threads.
 
 |Replay|1 PTY wall|10 PTYs wall|30 PTYs wall|30 PTYs CPU|
 |---|---:|---:|---:|---:|
-|less|0.258 → 0.257|5.88 → 4.64|21.64 → 19.40|123.2 → 90.3|
-|vim|0.319 → 0.321|7.72 → 6.12|28.55 → 26.48|196.9 → 132.6|
-|100 KB JSON|0.378 → 0.372|10.62 → 9.00|40.68 → 38.86|289.4 → 183.6|
+|less|0.243 → 0.209|4.56 → 4.54|19.54 → 19.35|120.4 → 119.9|
+|vim|0.301 → 0.255|6.11 → 6.08|26.58 → 26.51|171.4 → 165.0|
+|100 KB JSON|0.360 → 0.311|9.06 → 8.95|39.30 → 38.98|250.4 → 241.6|
 
-Run `python3 -I bench/run.py --reader` from a full clone. The test checks echoed keys, every byte, cursor positions and history lengths. It times delivery through the parser, excluding drawing. Short replies and single sessions showed no consistent gain. Key echo varied in both directions, including 88 → 92 µs for 30 less sessions. These figures cover terminal tabs. Headless jobs and MCP use separate transports.
+A single PTY improved in 94, 95 and 89 pairs respectively. At 30 PTYs we saw little change in delivery or key echo. CPU varied across runs. Another 100 pairs with the universal parser libraries gave 114.2 → 124.2 ms of CPU for 30 less sessions, with 52 wins. These figures cover terminal tabs. Headless jobs and MCP use separate transports.
 
-A separate 60-pair control removed all refill waits from the same engine, leaving macOS dispatch to schedule every read. For 100 KB JSON the adaptive reader took 0.38 vs 0.76 ms with one PTY. Immediate delivery still led with ten (7.49 vs 8.96 ms) and thirty (35.36 vs 36.86 ms). This is a comparison of reader policies inside JTerm.
+Run `python3 -I bench/run.py --reader 8d04494` from a full clone using Python 3.11 or newer. Supply only a trusted commit. The runner compiles each revision's own Rust engine and checks echoed keys, every byte, cursor positions and history lengths. With no commit, `--reader` still compares to [4468766](https://github.com/JudeMurphy/JTerm/commit/44687668368272e44e4faa5e2e0201e473c7b5ab). The [earlier results](https://github.com/JudeMurphy/JTerm/blob/8d04494/README.md#concurrent-terminal-output) cover the change to how PTY readers share CPU time.
+
+An earlier 60-pair control removed all refill waits from the same engine, leaving macOS dispatch to schedule every read. For 100 KB JSON the adaptive reader took 0.38 vs 0.76 ms with one PTY. Immediate delivery still led with ten (7.49 vs 8.96 ms) and thirty (35.36 vs 36.86 ms). This is a comparison of reader policies inside JTerm.
 
 ## Rust, C and Blood
 
@@ -145,7 +149,7 @@ We found no clear gain for top or for vim at 30 sessions. At 30, vim’s p95 ros
 
 No startup change beat 5%. Metal and macOS integration stayed unchanged. We built for Intel but ran only on Apple silicon. We measured neither a visible window nor a physical keyboard.
 
-Run `python3 bench/run.py` from a full clone with Python 3.11+, Xcode tools and Rust. It generates fresh inputs, including sample text for less and vim and synthetic substitutes for process lists and Git output. For Blood, add `--blood KIT SOURCE` with the [macos-arm64 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [tagged source](https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25). Both hashes are checked before building in a temporary folder.
+Run `python3 -I bench/run.py` from a full clone with Python 3.11+, Xcode tools and Rust. It reconstructs the original experiment from `28aa1af` and `efaa6cb` and compares the latter with the working tree separately. It generates fresh inputs, including sample text for less and vim and synthetic substitutes for process lists and Git output. Before timing JTerm throughput it compares the resized screen, history and cursor in a separate run. For Blood, add `--blood KIT SOURCE` with the [macos-arm64 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [tagged source](https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25). Both hashes are checked before building in a temporary folder.
 
 ## Install
 

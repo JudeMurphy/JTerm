@@ -302,7 +302,8 @@ VTermValueType vterm_get_prop_type(VTermProp prop)
   return 0; /* UNREACHABLE */
 }
 
-void vterm_scroll_rect(VTermRect rect,
+// The screen uses fixed move and erase callbacks on each scroll.
+__attribute__((always_inline)) void vterm_scroll_rect(VTermRect rect,
     int downward,
     int rightward,
     int (*moverect)(VTermRect src, VTermRect dest, void *user),

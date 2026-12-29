@@ -543,9 +543,13 @@ typedef struct {
   int (*sb_pushline)(int cols, const VTermScreenCell *cells, void *user);
   int (*sb_popline)(int cols, VTermScreenCell *cells, void *user);
   int (*sb_clear)(void* user);
+  // ASCII bytes followed by run templates. Return zero for the expanded callback.
+  int (*sb_pushpacked)(int cols, const void *row, size_t bytes, bool reverse, void *user);
 } VTermScreenCallbacks;
 
 const void *vterm_screen_row(const VTermScreen *screen, int row);
+// Borrow a uniform ASCII prefix and its style until the next screen operation.
+const unsigned char *vterm_screen_ascii_row(const VTermScreen *screen, int row, int *used, VTermScreenCell *style);
 enum { VTERM_TRACKED_ROWS = 128 };
 // Nonzero while the same physical row has the same contents and palette. Zero disables reuse.
 uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical);
