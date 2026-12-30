@@ -232,7 +232,7 @@ impl Drop for Job {
     }
 }
 
-fn emit(value: Value) -> io::Result<()> {
+fn emit(value: impl Serialize) -> io::Result<()> {
     write_frame(&mut serde_json::to_vec(&value)?)
 }
 
@@ -364,6 +364,21 @@ impl Config {
     }
 }
 
+// Serialize borrowed results directly. A grouped reply needs only its own ID and row.
+#[derive(Serialize)]
+#[serde(tag = "event", rename = "done")]
+struct ReadDone<T> {
+    id: u32,
+    ok: bool,
+    reply: T,
+}
+
+#[derive(Serialize)]
+struct ReadRow<'a> {
+    id: u32,
+    results: &'a [Value],
+}
+
 struct Runner {
     config: Config,
     queue: Queue,
@@ -449,12 +464,10 @@ impl Runner {
         emit(json!({"event":"done","id":id,"ok":false,"status":null,"error":error.to_string()}))
     }
 
-    fn read_done(&mut self, id: u32, reply: Value) -> io::Result<()> {
-        let ok = reply["results"]
-            .as_array()
-            .is_some_and(|r| !r.is_empty() && r.iter().all(|row| row["status"] == 0));
+    fn read_done(&mut self, id: u32, results: &[Value], reply: impl Serialize) -> io::Result<()> {
+        let ok = !results.is_empty() && results.iter().all(|row| row["status"] == 0);
         self.outcomes.insert(id, Some(ok));
-        emit(json!({"event":"done","id":id,"ok":ok,"reply":reply}))
+        emit(ReadDone { id, ok, reply })
     }
 
     // Work is already queued. Never pull a read across a program or dependency.
@@ -498,7 +511,8 @@ impl Runner {
         };
         for row in rows {
             let id = self.waiting.remove(at).unwrap().id;
-            self.read_done(id, json!({"id":id,"results":[row]}))?;
+            let results = std::slice::from_ref(row);
+            self.read_done(id, results, ReadRow { id, results })?;
         }
         Ok(true)
     }
@@ -556,7 +570,13 @@ impl Runner {
                             .unwrap()
                             .read(&json!({"id":id,"reads":reads}))
                         {
-                            Ok(reply) => self.read_done(id, reply)?,
+                            Ok(reply) => {
+                                let results = reply["results"]
+                                    .as_array()
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default();
+                                self.read_done(id, results, &reply)?;
+                            }
                             Err(e) => self.stop(id, e)?,
                         }
                     }

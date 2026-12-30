@@ -26,7 +26,9 @@ The [installer](https://github.com/JudeMurphy/JUtils/blob/main/scripts/install-a
 
 ## For AI agents
 
-Use [jterm-jobs](Tools/Jobs/README.md) for parallel commands and a [JCore session](Tools/Jobs/README.md#in-process-reads) for repeated reads. For large logs, [request the last five matching lines](.agents/skills/jterm/SKILL.md#launch-a-program-without-a-window).
+Use [jterm-jobs](Tools/Jobs/README.md) for parallel commands and a [JCore session](Tools/Jobs/README.md#in-process-reads) for repeated reads. For large logs, [request the last five matching lines](docs/guide.md#search-without-line-numbers). Omitting six-digit line numbers reduced five short warnings from **105 to 70 text bytes**.
+
+For a single agent [previewing four source files](docs/guide.md#search-without-line-numbers) in a running session, an in-process JCore read took **0.209 ms**. Launching JUtils `5dbd3e6` for the same lines took 2.74 ms. The five-request session including startup and shutdown fell from 19.00 to 6.44 ms.
 
 JTerm uses your permissions. JUtils MCP provides read-only access. Use [Codex project settings](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) or run this in the approved project for Claude Code.
 

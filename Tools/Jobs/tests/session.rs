@@ -999,6 +999,8 @@ fn queued_reads_preserve_ids_failures_and_dependencies() {
             assert_eq!(e["reply"]["id"], i + 1);
         }
     }
-    assert_eq!(done[0]["reply"]["results"][0]["out"], "[package]\n");
+    let wire = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(wire.lines().any(|line| line
+        == r#"{"event":"done","id":1,"ok":true,"reply":{"id":1,"results":[{"out":"[package]\n","status":0}]}}"#));
     assert_eq!(done[3]["error"], "dependency failed");
 }

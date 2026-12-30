@@ -109,6 +109,40 @@ Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default lo
 
 For [repeated reads](#background-job-throughput), `jterm-jobs` automatically discovers the [trusted JCore installation](../Tools/Jobs/README.md#in-process-reads) at `~/.local/lib/libjcore.dylib`. When `ready.jcore` is true, send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
 
+#### Search without line numbers
+
+Use `-N` in place of `-n` when only the matching text matters. This requires a JCore build that supports unnumbered pattern previews.
+
+```json
+{"op":"read","id":5,"reads":[["preview","rg","80","-N","tail","5","error|warning","log"]]}
+```
+
+To reproduce the size comparison, write 99,999 lines of `healthy` followed by five lines of `warning: slow`, each ending in LF. With `-n`, the five results contain 105 text bytes including the line numbers and colons. With `-N`, they contain 70. All three paired requests returned the expected six results. These counts exclude JSON framing. Check `done.ok` and each status before using the result.
+
+To read several files from one agent, put a `["preview","rg","80","-N","-m","5","if |return",FILE]` entry for each file in one `reads` array. Reuse the session for related work in the same approved project.
+
+On an M3 Ultra, each client asked for the same four source previews five times. The table shows median wall time in milliseconds over 17 randomized rounds. Each cell compares a JUtils `5dbd3e6` batch started by `run` with the matching in-process `read` on JCore with `-N` support. Both used the same universal JTerm runner with one job slot. These numbers measure the choice of read method. They exclude the GUI and model time.
+
+| Time until all clients finish | 1 client | 10 clients | 30 clients |
+|---|---:|---:|---:|
+| First reply including startup | 7.35 → 5.07 | 24.17 → 20.84 | 74.80 → 61.20 |
+| One repeat, median of four | 2.744 → 0.209 | 4.12 → 0.54 | 17.25 → 2.49 |
+| Full session including shutdown | 19.00 → 6.44 | 40.88 → 23.82 | 145.82 → 73.33 |
+
+One client's session used 15.59 → 4.47 ms CPU. With the new JUtils CLI the same session took 17.66 ms, and with macOS awk it took 14.97 ms. Each method returned the same first five hits per file, clipped at 80 bytes. Checkouts need `Session.m`, `Engine.rs`, `Terminal.c` and `Renderer.m`. Run this from the JTerm root with the older helpers in `$OLD` and the matching new tools in `$NEW`. Both awk implementations are included when available.
+
+```sh
+python3 -I bench/preview.py "$NEW/jterm-jobs" "$OLD/jutils" "$NEW/jutils" "$NEW/libjcore.dylib" --clients 1 10 30 --rounds 17 --seed 301336
+```
+
+The runner now writes JCore replies without copying each result into a second JSON tree. With the same JCore on both sides, a single client receiving four 8 KiB reads together took 0.193 → 0.181 ms per warm group. The new runner won 37 of 51 randomized pairs. The median paired reduction was 4.39%. Individual 8 KiB reads and the 10- and 30-client follow-ups showed no consistent timing gain. The benchmark checks every job ID, status and output byte. It sends 25 groups to each runner, reports the first separately and takes the median of the remaining 24.
+
+```sh
+python3 -I bench/replies.py "$OLD/jterm-jobs" "$NEW/jterm-jobs" "$NEW/libjcore.dylib" --clients 1 --rounds 51 --seed 301334
+python3 -I bench/replies.py "$OLD/jterm-jobs" "$NEW/jterm-jobs" "$NEW/libjcore.dylib" --clients 1 10 30 --rounds 17 --seed 301335
+python3 -I bench/replies.py "$OLD/jterm-jobs" "$NEW/jterm-jobs" "$NEW/libjcore.dylib" --clients 10 30 --rounds 43 --seed 301339
+```
+
 One runner serves one approved project and permission boundary. Validate every operation before submission. A `run` request can execute arbitrary programs with the caller's access. See the [protocol and limits](../Tools/Jobs/README.md) for scheduling, cancellation and log retention. To opt out, close the session and stop invoking the runner.
 
 ### Find a path in colored output
