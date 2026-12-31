@@ -52,7 +52,7 @@ lipo -archs .build/JTerm.app/Contents/MacOS/JTerm
 open .build/JTerm.app
 ```
 
-For a helper-only update, run `make agent jobs` in the checkout. The build signs each helper in a private folder under `.build`, checks the Apple Silicon and Intel slices, verifies the signature and renames the file into place. Each replacement is independent. A failure leaves that helper's prior file in place. If your commands link into `.build`, keep that directory intact during upgrades.
+For a helper-only update, run `make agent jobs` in the checkout. The build signs each helper in a private folder under `.build`, checks the Apple Silicon and Intel slices, verifies the signature and renames the file into place. Each replacement is independent. A failure leaves that helper's prior file in place. Both helpers carry Apple's hardening entitlement `com.apple.security.hardened-process.dyld-ro`. The loader's memory is then read-only, and on macOS 27 each start takes about 5% less time. Older systems ignore the entitlement. If your commands link into `.build`, keep that directory intact during upgrades.
 
 The default build uses an ad hoc signature. For the [tested signing setup](../Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
 

@@ -1,4 +1,4 @@
-"""A failed signature or architecture check must preserve the installed helpers."""
+"""A failed signature or architecture check must preserve the installed helpers. A good one hardens them."""
 from itertools import product
 import os
 from pathlib import Path
@@ -11,6 +11,8 @@ with tempfile.TemporaryDirectory(dir=".build") as folder:
     build = work / ".build"
     build.mkdir()
     shutil.copy("Makefile", work)
+    (work / "Tools").mkdir()
+    shutil.copy("Tools/dyld-ro.plist", work / "Tools")
     (work / "rust-toolchain.toml").touch()
     # Reuse two small real slices for both packages. Isolate the recipe from Cargo.
     (work / "cargo").symlink_to("/usr/bin/true")
@@ -53,4 +55,12 @@ exec /usr/bin/codesign "$@"
         if not live.exists() or live.stat().st_ino != old or live.read_bytes() != b"previous release":
             replaced.append((name, arch or "signature"))
     assert not replaced, f"verification failure replaced {replaced}"
-    print("Both helpers survived failed signature checks and missing slices.")
+    signer.unlink()
+    for name in ("jterm-exec", "jterm-jobs"):
+        subprocess.run(["/usr/bin/make", "-s", "JOBS_SOURCE=Makefile", ".build/" + name],
+                       cwd=work, env={"PATH": f"{work}:/usr/bin:/bin"}, check=True)
+        for arch in ("arm64", "x86_64"):
+            signed = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", "-a", arch, build / name],
+                                    capture_output=True, text=True, check=True).stdout
+            assert "hardened-process.dyld-ro" in signed, f"{name} {arch}: the loader's memory stays writable"
+    print("Both helpers survived failed signature checks and missing slices, and are hardened.")
