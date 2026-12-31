@@ -364,6 +364,12 @@ impl Rows<'_> {
     }
 }
 
+// Text from here on. A line that may not wrap needs no look past one column too many.
+#[inline]
+fn text_run(bytes: &[u8], cols: usize, wrap: bool) -> usize {
+    ascii(if wrap { bytes } else { &bytes[..bytes.len().min(cols + 1)] })
+}
+
 // Accept only complete lines whose rows are self-contained. Anything ambiguous stays with libvterm.
 fn simple_line<'a>(
     bytes: &'a [u8],
@@ -378,7 +384,7 @@ fn simple_line<'a>(
         style_bytes = prefix.styles;
     }
     if i < bytes.len() && printable(bytes[i]) {
-        i += ascii(&bytes[i..]);
+        i += text_run(&bytes[i..], cols, rows.wrap);
         if i - style_bytes <= cols && bytes[i..].starts_with(b"\r\n") {
             rows.end(i + 2, 0)?;
             return Some(i + 2);
@@ -526,7 +532,7 @@ fn finish_line<'a>(
                     };
                 }
                 state &= OWN;
-                i += ascii(rest);
+                i += text_run(rest, cols, wrap && pen == 0);
             }
             [b'\r', b'\n', ..] if (state != EMPTY || i == 0) && pen == 0 => {
                 rows.end(i + 2, 0)?;

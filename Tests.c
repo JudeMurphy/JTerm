@@ -16,7 +16,10 @@ static void sameScreen(Terminal *a, Terminal *b) {
     vterm_state_get_cursorpos(b->state,&q);
     assert(p.row==q.row && p.col==q.col && a->offset==b->offset);
     assert(a->history==b->history && a->scrolled==b->scrolled && a->alternate==b->alternate);
-    for (int row=-a->history; row<a->rows; row++) for (int col=0; col<a->cols; col++) {
+    for (int row=0; row<a->rows; row++)
+        assert(vterm_state_get_lineinfo(a->state,row)->continuation==vterm_state_get_lineinfo(b->state,row)->continuation);
+    // Backwards, since a saved row that keeps its style would give it to the next one, as in the original.
+    for (int row=a->rows-1; row>=-a->history; row--) for (int col=0; col<a->cols; col++) {
         VTermScreenCell x=terminalCell(a,row,col), y=terminalCell(b,row,col);
         int blank = vterm_screen_blank_start(a->screen,row);
         if (col >= blank) {
@@ -61,10 +64,10 @@ static void prefixTest(void) {
     extern int vterm_unicode_columns(uint32_t);
     for (uint32_t c=0x2500; c<0x25a0; c++) assert(vterm_unicode_columns(c)==1);
     // A saved row has at most 65,535 bytes.
-    static char wide[65600] = "\033[m";
-    memset(wide+3,'x',sizeof wide-5);
+    static char wide[65600] = "é"; // Two bytes, one column
+    memset(wide+2,'x',sizeof wide-4);
     memcpy(wide+sizeof wide-2,"\r\n",2);
-    assert(scan_rows(wide+3,sizeof wide-3,65535,2,true,&offsets)==2 && scan_rows(wide,sizeof wide,65535,2,true,&offsets)==0);
+    assert(scan_rows(wide+2,sizeof wide-2,65535,2,true,&offsets)==2 && scan_rows(wide,sizeof wide,65535,2,true,&offsets)==0);
 }
 
 static int countDamage(VTermRect rect, void *user) {
@@ -245,6 +248,63 @@ static void batchStyles(void) {
             terminalFree(&original);
             terminalFree(&t);
         }
+    }
+}
+
+// Each stream needs one rule of the scanner. Most of them leave the pen changed for the next line.
+static void scannerRules(void) {
+    static const struct { int cols, letters; const char *text; } streams[] = {
+        {20,0,"\033[3mab\033[22mcd\r\nplain\r\n\033[m"}, {20,0,"\033[1mab\033[23mcd\r\nplain\r\n\033[m"},
+        {20,0,"\033[41mab\033[39mcd\r\nplain\r\n\033[m"}, {20,0,"\033[31mab\033[49mcd\r\nplain\r\n\033[m"},
+        {20,0,"\033[73mab\r\nplain\r\n\033[m"}, {20,0,"\033[38;5;1;4mab\033[39m\r\nplain\r\n\033[m"},
+        // The same start twice, which wraps inside: at a letter and at a line
+        {20,0,"abcdefghijklmnopqrstuvwxyéz\r\nabcdefghijklmnopqrstuvwxyéq\r\n"},
+        {20,0,"────────────────────────x\r\n────────────────────────y\r\n"},
+        {30,0,"ab〪〪〪〪〪〪〪cdefghijklmnopqrstuvwxyzabcdefghijklmnop\r\n"}, // These marks have a width
+        {20,0,"aaaaaaaaaaaaaaaaaaaaaaaaa\033[31mbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\033[m\r\n"}, // Only its first row is plain
+        {4,4400,"\r\n"}}; // More rows than the scanner has room for
+    static char buf[8192];
+    for (size_t i=0; i<sizeof streams/sizeof *streams; i++) {
+        Terminal original;
+        terminalInit(&t,5,streams[i].cols);
+        terminalInit(&original,5,streams[i].cols);
+        size_t n = sprintf(buf,"\033[5H");
+        for (int j=0; j<8; j++) n += sprintf(buf+n,"begin%d\r\n",j);
+        for (int j=0; j<streams[i].letters; j++) buf[n++] = 'a'+j%26;
+        n += sprintf(buf+n,"%s",streams[i].text);
+        while (n < 2300) n += sprintf(buf+n,"end%d\r\n",(int)(n%7));
+        terminalFeed(&t,buf,n);
+        vterm_input_write(original.vt,buf,n);
+        sameScreen(&t,&original);
+        terminalFree(&original);
+        terminalFree(&t);
+    }
+}
+
+// Ten and eleven styles do not fit into the space of 12 cells beside their text. The next row
+// begins right behind it. Twice as many columns have room for them.
+static void crowdedRows(void) {
+    for (int styles=10; styles<=11; styles++) {
+        Terminal roomy;
+        terminalInit(&t,5,12);
+        terminalInit(&roomy,5,24);
+        char buf[600];
+        size_t n = sprintf(buf,"\033[5H");
+        for (int j=0; j<8; j++) n += sprintf(buf+n,"begin%d\r\n",j);
+        for (int j=0; j<2; j++) {
+            for (int i=0; i<styles; i++) n += sprintf(buf+n,"\033[%dm%c",31+i%6,'a'+i);
+            n += sprintf(buf+n,"%s\033[m\r\n",styles==10 ? "é" : "");
+        }
+        for (int j=0; j<9; j++) n += sprintf(buf+n,"below%d\r\n",j);
+        terminalFeed(&t,buf,n);
+        terminalFeed(&roomy,buf,n);
+        assert(t.history == 19 && roomy.history == 19);
+        for (int row=-19; row<5; row++) for (int col=0; col<12; col++) {
+            VTermScreenCell x = terminalCell(&t,row,col), y = terminalCell(&roomy,row,col);
+            assert(x.chars[0] == y.chars[0] && vterm_color_is_equal(&x.fg,&y.fg));
+        }
+        terminalFree(&roomy);
+        terminalFree(&t);
     }
 }
 
@@ -774,6 +834,8 @@ static void emptyArgument(void) {
     feedText(&t,"\33[38;5;mA\33[38;5;0mB\33[38;5;;1mC");
     const VTermScreenCell a = terminalCell(&t,0,0), b = terminalCell(&t,0,1), c = terminalCell(&t,0,2);
     assert(VTERM_COLOR_IS_DEFAULT_FG(&a.fg) && VTERM_COLOR_IS_INDEXED(&b.fg) && !b.fg.indexed.idx && c.attrs.bold);
+    feedText(&t,"\r\33[@x"); // Without an argument it inserts one column. @ is no private marker.
+    assert(terminalCell(&t,0,0).chars[0] == 'x' && terminalCell(&t,0,1).chars[0] == 'A');
     terminalFree(&t);
 }
 
@@ -1078,6 +1140,11 @@ static void wideRows(void) {
 #ifndef M4TERM_REFERENCE
     assert(terminalHistoryLine(&t,-2)->packed || terminalHistoryLine(&t,-1)->packed);
 #endif
+    // The renderer may not take a compact row with an accent for ASCII.
+    int used;
+    VTermScreenCell style;
+    feedText(&t,"\033[2J\033[Hcafé");
+    assert(!terminalAsciiRow(&t,0,&used,&style));
     terminalFree(&t);
 }
 
@@ -1114,6 +1181,8 @@ int main(int argc, char **argv) {
     restoreOutsideWindow();
     encodedControls();
     batchStyles();
+    scannerRules();
+    crowdedRows();
     splitCharacters();
     compactHistory();
     emptyTitleFragment();

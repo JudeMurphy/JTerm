@@ -317,8 +317,15 @@ static void unpackRow(const Line *line, unsigned char *cell) {
         memcpy(&end,run,sizeof end);
         for (; i<end; i++) {
             uint32_t ch = 0;
-            if (i<used) memcpy(&ch,bytes+i*width,width);
-            if (width==2 && ch==0xffff) ch = UINT32_MAX;
+            uint16_t half;
+            // Copies of a fixed size need no call for each cell.
+            if (i>=used) ;
+            else if (width==1) ch = bytes[i];
+            else if (width==4) memcpy(&ch,bytes+i*4,4);
+            else {
+                memcpy(&half,bytes+i*2,2);
+                ch = half==0xffff ? UINT32_MAX : half;
+            }
             memcpy(cell,run,CellBytes);
             memcpy(cell,&ch,sizeof ch);
             cell += CellBytes;
