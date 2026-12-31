@@ -211,7 +211,7 @@ Each session measured 101 idle cursor replies. Each p95 value is the median of t
 
 ### Full scrollback
 
-When history fills, JTerm appends short lines to 4 KiB pages and reuses a page once its last row leaves history. A short, single-style line can store just its printed cells and pen. Find and text export still see the full width. A full-screen scroll usually advances the row index by one slot. Single-byte writes skip the large batch scanner.
+When history fills, JTerm appends short lines to 4 KiB pages and reuses a page once its last row leaves history. A short, single-style line can store just its printed cells and pen. A row with other characters than ASCII takes two bytes for each printed column, or four with emoji, plus its pens. Find and text export still see the full width. A full-screen scroll usually advances the row index by one slot. Single-byte writes skip the large batch scanner.
 
 On December 29, 2026, we ran 81 randomized rounds on an M3 Ultra with macOS 27.0.1. Each entry is the median time in milliseconds for the entire workload. The last ten rows each measure 8,192 writes. Each parser starts a fresh 104 × 29 terminal with a requested history of 4,096 lines. Actual storage can differ between engines. Full-history tests warm up with 4,200 lines. Other tests use 32 writes. The last test alternates 1 + 93 and 60 + 34 characters per pair of lines after each 4,096 lines.
 
@@ -260,7 +260,7 @@ For the x86-64 run, extract each binary with `lipo INPUT -thin x86_64 -output OU
 
 ### Compact ASCII rows
 
-JTerm keeps printable ASCII and up to 64 completed style runs in the space already reserved for a row, as far as they fit. Gaps from tabs and cursor moves stay in that form, too. It can copy that representation into history. For a uniform row, the renderer looks up cached glyphs directly. Operations that need separate cells expand the row backwards to avoid overwriting unread bytes. This applies to the first 128 physical rows at widths from 3 to 512 columns. Concealed characters, complex edits and extra styles use the cell path.
+JTerm keeps printable ASCII and up to 64 completed style runs in the space already reserved for a row, as far as they fit. Gaps from tabs and cursor moves stay in that form, too. A row with other single characters, such as box lines, check marks or emoji, takes four bytes for each column there instead of one. JTerm can copy that representation into history. For a uniform row, the renderer looks up cached glyphs directly. Operations that need separate cells expand the row backwards to avoid overwriting unread bytes. This applies to the first 128 physical rows at widths from 3 to 512 columns. Concealed characters, characters with combining marks, complex edits and extra styles use the cell path.
 
 The [first compact row experiment](https://github.com/JudeMurphy/JTerm/blob/c201aee/docs/guide.md#compact-ascii-rows) compared `8d04494` with `c201aee` using the earlier 11-case driver. The linked revision includes its build commands, raw workload definitions and results.
 

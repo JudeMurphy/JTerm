@@ -6,7 +6,8 @@ typedef struct {
     void *cells;
     int cols;
     uint32_t capacity;
-    bool reverse, packed, widePacked, uniform;
+    bool reverse, packed, uniform;
+    uint8_t widePacked; // Bytes for each character of a packed row with more than ASCII, else zero.
     unsigned short encoded, packedCols, pageOffset;
     uint16_t textCols, textLen, textCapacity;
     // Derived only from this immutable history row. Width zero invalidates the copy.

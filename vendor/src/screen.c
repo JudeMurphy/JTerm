@@ -47,7 +47,8 @@ enum { SavedPens = 64 };
 typedef struct {
   ScreenPen blank, ink;
   int used;
-  bool valid, plain, clean_suffix;
+  bool valid, clean_suffix;
+  unsigned char plain; // Bytes for each character of a compact row: one, or four beyond ASCII
   unsigned char runs;
   uint64_t stamp;
 } RowTail;
@@ -108,7 +109,13 @@ static inline void clearcell(const VTermScreen *screen, ScreenCell *cell)
   cell->pen = screen->pen;
 }
 
-// Store an ASCII prefix and finished pen runs in the row itself until cells are needed.
+// The finished pen runs of a plain row follow room for all of its characters.
+static inline size_t runs_at(const VTermScreen *screen, const RowTail *tail)
+{
+  return (size_t)screen->cols * tail->plain;
+}
+
+// Store a prefix of characters and finished pen runs in the row itself until cells are needed.
 // Expand backwards so no cell destroys a byte we have yet to read.
 static __attribute__((noinline)) void expand_row(VTermScreen *screen, int index)
 {
@@ -117,7 +124,7 @@ static __attribute__((noinline)) void expand_row(VTermScreen *screen, int index)
   const unsigned char *text = (const unsigned char *)cells;
   ScreenCell previous[SavedPens];
   if(tail->runs)
-    memcpy(previous, text + screen->cols, tail->runs * sizeof *previous);
+    memcpy(previous, text + runs_at(screen, tail), tail->runs * sizeof *previous);
   if(!tail->clean_suffix)
     for(int i = screen->cols-1; i >= tail->used; i--)
       cells[i] = (ScreenCell){ .pen = tail->blank };
@@ -126,12 +133,12 @@ static __attribute__((noinline)) void expand_row(VTermScreen *screen, int index)
   for(int n = tail->runs; n >= 0; n--) {
     int start = n ? previous[n-1].chars[0] : 0;
     for(int i = end-1; i >= start; i--)
-      cells[i] = (ScreenCell){ .chars = { text[i] }, .pen = pen };
+      cells[i] = (ScreenCell){ .chars = { tail->plain == 1 ? text[i] : ((const uint32_t *)text)[i] }, .pen = pen };
     if(n) pen = previous[n-1].pen;
     end = start;
   }
   tail->runs = 0;
-  tail->plain = false;
+  tail->plain = 0;
 }
 
 static void clear_tails(VTermScreen *screen)
@@ -305,11 +312,11 @@ int vterm_screen_resetpen(VTermState *state)
 static inline __attribute__((always_inline)) bool save_run(const VTermScreen *screen, RowTail *tail, unsigned char *text)
 {
   // Reserve the last two templates for the active pen and erased suffix.
-  if(tail->runs >= SavedPens ||
-     screen->cols + (tail->runs+3)*sizeof(ScreenCell) > screen->cols*sizeof(ScreenCell))
+  size_t at = runs_at(screen, tail) + tail->runs*sizeof(ScreenCell);
+  if(tail->runs >= SavedPens || at + 3*sizeof(ScreenCell) > screen->cols*sizeof(ScreenCell))
     return false;
   ScreenCell run = { .chars = { tail->used }, .pen = tail->ink };
-  memcpy(text + screen->cols + tail->runs*sizeof run, &run, sizeof run);
+  memcpy(text + at, &run, sizeof run);
   tail->runs++;
   tail->clean_suffix = false;
   return true;
@@ -322,11 +329,31 @@ static __attribute__((noinline)) bool fill_gap(const VTermScreen *screen, RowTai
     return false;
   if(tail->used && memcmp(&tail->ink, &tail->blank, sizeof tail->ink) && !save_run(screen, tail, text))
     return false;
-  if(!tail->plain) tail->clean_suffix = true;
-  tail->plain = true;
+  if(!tail->plain) tail->clean_suffix = tail->plain = 1;
   tail->ink = tail->blank;
-  memset(text + tail->used, 0, col - tail->used);
+  memset(text + tail->used*tail->plain, 0, (col - tail->used)*tail->plain);
   tail->used = col;
+  return true;
+}
+
+// Whether text with this pen can go into the plain row at col. Finishes the last run for it.
+static inline __attribute__((always_inline)) bool join_row(const VTermScreen *screen, RowTail *tail, unsigned char *text, int col, const ScreenPen *pen)
+{
+  if((col > tail->used && !fill_gap(screen, tail, text, col)) || !tail->plain || (tail->runs && col != tail->used))
+    return false;
+  return !memcmp(&tail->ink, pen, sizeof *pen) || (col == tail->used && save_run(screen, tail, text));
+}
+
+// Give each character of a plain row four bytes, so that it can hold any single one.
+static bool widen_row(const VTermScreen *screen, RowTail *tail, unsigned char *text)
+{
+  size_t at = screen->cols * sizeof(uint32_t), runs = tail->runs * sizeof(ScreenCell);
+  if(at + runs + 2*sizeof(ScreenCell) > screen->cols*sizeof(ScreenCell))
+    return false;
+  memmove(text + at, text + screen->cols, runs);
+  for(int i = tail->used; i--; )
+    ((uint32_t *)text)[i] = text[i];
+  tail->plain = 4;
   return true;
 }
 
@@ -355,21 +382,21 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
     RowTail *tail = &screen->tail[index];
     unsigned char *text = (unsigned char *)(screen->buffer + screen->cols * index);
     bool compact = n == screen->cols || (tail->valid && !p.col && n >= tail->used);
-    if(compact)
-      tail->runs = 0;
-    else if((p.col <= tail->used || fill_gap(screen, tail, text, p.col)) &&
-            tail->plain && (!tail->runs || p.col == tail->used)) {
-      if(!memcmp(&tail->ink, &pen, sizeof pen))
-        compact = true;
-      else if(p.col == tail->used)
-        compact = save_run(screen, tail, text);
-    }
     if(compact) {
-      vterm_copy_bytes(text + p.col, bytes, n);
-      tail->ink = pen;
-      // Newly packed text only overwrote cells inside its own prefix.
+      // Newly packed text only overwrites cells inside its own prefix.
       if(!tail->plain) tail->clean_suffix = true;
-      tail->valid = tail->plain = true;
+      tail->plain = 1;
+      tail->runs = 0;
+    }
+    else
+      compact = join_row(screen, tail, text, p.col, &pen);
+    if(compact) {
+      if(tail->plain == 1)
+        vterm_copy_bytes(text + p.col, bytes, n);
+      else
+        for(int i = 0; i < n; i++) ((uint32_t *)text)[p.col + i] = (unsigned char)bytes[i];
+      tail->ink = pen;
+      tail->valid = true;
       if(tail->used < p.col+n || n == screen->cols) tail->used = p.col+n;
       tail->stamp = 0;
       damagerect(screen, (VTermRect){p.row, p.row+1, p.col, p.col+n});
@@ -396,24 +423,47 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
   if(!screen || state->cbdata != screen || state->at_phantom || state->mode.insert ||
      state->lineinfo[p.row].doublewidth || state->lineinfo[p.row].doubleheight)
     return 0;
-  ScreenCell *cells = getcell(screen, p.row, 0);
-  ScreenPen pen = screen->pen;
-  pen.protected_cell = state->protected_cell;
-  pen.dwl = pen.dhl = 0;
   // Nothing below U+0300 combines or is wide. The caller removed the controls.
   #define COLUMNS(c) ((c) < 0x300 ? 1 : vterm_unicode_columns(c))
   int n = 0, col = p.col, last = col, width = COLUMNS(points[0]);
-  while(width && col + width <= screen->cols) {
+  if(!width || col + width > screen->cols || (count > 1 && !COLUMNS(points[1])))
+    return 0;
+  ScreenPen pen = screen->pen;
+  pen.protected_cell = state->protected_cell;
+  pen.dwl = pen.dhl = 0;
+  int index = screen->order[p.row];
+  RowTail *tail = index < VTERM_TRACKED_ROWS ? &screen->tail[index] : NULL;
+  uint32_t *text = (uint32_t *)(screen->buffer + screen->cols * index);
+  bool compact = tail && (tail->plain || !tail->used) && !pen.conceal && screen->cols >= 3 && screen->cols <= 512;
+  if(compact) {
+    if(tail->valid && !tail->used && !col) {
+      if(!tail->plain) tail->clean_suffix = true;
+      tail->plain = 4;
+      tail->runs = 0;
+    }
+    else
+      compact = join_row(screen, tail, (unsigned char *)text, col, &pen) &&
+                (tail->plain == 4 || widen_row(screen, tail, (unsigned char *)text));
+  }
+  ScreenCell *cells = compact ? NULL : getcell(screen, p.row, 0);
+  while(col + width <= screen->cols) {
     int next = n + 1 < count ? COLUMNS(points[n+1]) : -1;
     if(!next)
       break;
-    ScreenCell *cell = cells + col;
-    cell->chars[0] = points[n++];
-    cell->chars[1] = 0;
-    cell->pen = pen;
-    if(width == 2) {
-      cell[1].chars[0] = (uint32_t)-1;
-      cell[1].pen = pen;
+    if(compact) {
+      text[col] = points[n++];
+      if(width == 2)
+        text[col+1] = (uint32_t)-1;
+    }
+    else {
+      ScreenCell *cell = cells + col;
+      cell->chars[0] = points[n++];
+      cell->chars[1] = 0;
+      cell->pen = pen;
+      if(width == 2) {
+        cell[1].chars[0] = (uint32_t)-1;
+        cell[1].pen = pen;
+      }
     }
     last = col;
     col += width;
@@ -422,8 +472,8 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
     width = next;
   }
   #undef COLUMNS
-  if(!n)
-    return 0;
+  if(compact)
+    tail->ink = pen;
   touch_row(screen, p.row, col);
   damagerect(screen, (VTermRect){p.row, p.row+1, p.col, col});
   if(n == count) {
@@ -446,7 +496,22 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
 static void sb_pushline_from_row(VTermScreen *screen, int row)
 {
   int index = screen->order[row];
-  if(index < VTERM_TRACKED_ROWS && screen->tail[index].plain &&
+  if(index < VTERM_TRACKED_ROWS && screen->tail[index].plain == 4) {
+    RowTail *tail = &screen->tail[index];
+    if(screen->callbacks->sb_pushwide) {
+      uint32_t *text = (uint32_t *)(screen->buffer + screen->cols * index);
+      ScreenCell *runs = (ScreenCell *)(text + screen->cols);
+      int count = tail->runs;
+      tail->clean_suffix = false;
+      bool full = tail->used == screen->cols;
+      if(tail->used && !full && memcmp(&tail->ink, &tail->blank, sizeof tail->ink))
+        runs[count++] = (ScreenCell){ .chars = { tail->used }, .pen = tail->ink };
+      runs[count++] = (ScreenCell){ .chars = { screen->cols }, .pen = full ? tail->ink : tail->blank };
+      if(screen->callbacks->sb_pushwide(screen->cols, tail->used, text, runs, count*sizeof *runs, screen->global_reverse, screen->cbdata))
+        return;
+    }
+  }
+  else if(index < VTERM_TRACKED_ROWS && screen->tail[index].plain &&
      (screen->callbacks->sb_pushpacked_prefix || screen->callbacks->sb_pushpacked)) {
     RowTail *tail = &screen->tail[index];
     int cols = screen->cols;
@@ -590,7 +655,7 @@ static int erase_internal(VTermRect rect, int selective, void *user)
     int index = screen->order[row];
     if(index < VTERM_TRACKED_ROWS && screen->tail[index].plain && !selective && end == screen->cols) {
       RowTail *tail = &screen->tail[index];
-      if(!rect.start_col) tail->runs = 0;
+      if(!rect.start_col) tail->runs = 0, tail->plain = 1;
       if((!tail->runs || rect.start_col >= tail->used) &&
          (rect.start_col <= tail->used || !memcmp(&tail->blank, &blank, sizeof blank))) {
         tail->clean_suffix = false;
@@ -666,6 +731,7 @@ static void scroll_internal(VTermScreen *screen, VTermRect rect, int downward, i
       RowTail *row = &screen->tail[index];
       row->runs = row->used = row->stamp = 0;
       row->clean_suffix = false;
+      row->plain = 1;
       row->blank = (ScreenPen){ .fg = screen->pen.fg, .bg = screen->pen.bg };
     }
     else
@@ -1440,7 +1506,7 @@ const unsigned char *vterm_screen_ascii_row(const VTermScreen *screen, int row, 
   int index = screen->order[row];
   if(index >= VTERM_TRACKED_ROWS) return NULL;
   const RowTail *tail = &screen->tail[index];
-  if(tail->runs || (!tail->plain && (!tail->valid || tail->used))) return NULL;
+  if(tail->runs || (tail->plain ? tail->plain == 4 && tail->used : !tail->valid || tail->used)) return NULL;
   if(tail->used && tail->used < screen->cols && memcmp(&tail->ink, &tail->blank, sizeof tail->ink))
     return NULL;
   vterm_history_pen(tail->used ? &tail->ink : &tail->blank, screen->global_reverse, style);

@@ -1040,6 +1040,47 @@ static void secondHalf(void) {
     }
 }
 
+// Rows with more than ASCII stay compact too. Reading a cell expands its row, so a terminal
+// that is read after each piece shows what the cells alone would hold.
+static void wideRows(void) {
+    static const char *const parts[] = {"✓","│ ","界","日本語","😀","é","ok","plain text ","0123456789ABCDEF","\033[32m","\033[1;44m",
+        "\033[0m","\033[39;49m","\t","\033[5C","\033[7G","\033[2G","\033[K","\033[1K","\033[2K","\r","\r\n","\r\n","\n","\033[A",
+        "\033[3X","\033[2P","\033[@","\314\201","\033[8mx\033[28m","\033[3b","\033[41m\r\n\033[0m"};
+    for (int cols=1; cols<=70; cols++) {
+        Terminal a, b;
+        terminalInit(&a,5,cols);
+        terminalInit(&b,5,cols);
+        seed = cols;
+        for (int i=0; i<500; i++) {
+            const char *part = parts[pick(sizeof parts/sizeof *parts)];
+            feedText(&a,part);
+            feedText(&b,part);
+            for (int row=0; row<5; row++) terminalCell(&b,row,0);
+        }
+        sameScreen(&a,&b);
+        terminalFree(&a);
+        terminalFree(&b);
+    }
+    Terminal t;
+    terminalInit(&t,2,80);
+    feedText(&t,"\033[32m✓\033[0m 界\r\nred \033[31mred\033[0m ─\r\n😀\r\n\r\n");
+#ifndef M4TERM_REFERENCE
+    // Two bytes for each of the four or nine columns in use, or four bytes. Then the pens.
+    const Line *check = terminalHistoryLine(&t,-3), *box = check+1, *face = check+2;
+    assert(check->widePacked==2 && check->capacity==4*2+2*36);
+    assert(box->widePacked==2 && box->capacity==9*2+3*36);
+    assert(face->widePacked==4 && face->capacity==2*4+36);
+#endif
+    assert(terminalCell(&t,-3,0).chars[0]==0x2713 && terminalCell(&t,-3,2).width==2 && terminalCell(&t,-3,3).chars[0]==UINT32_MAX);
+    assert(terminalCell(&t,-2,6).chars[0]=='d' && terminalCell(&t,-2,8).chars[0]==0x2500 && terminalCell(&t,-1,0).chars[0]==0x1f600);
+    // The next row in the same place holds ASCII and needs one byte for each column again.
+    feedText(&t,"─\r\n\r\033[2Kplain\r\n\r\n");
+#ifndef M4TERM_REFERENCE
+    assert(terminalHistoryLine(&t,-2)->packed || terminalHistoryLine(&t,-1)->packed);
+#endif
+    terminalFree(&t);
+}
+
 // Remembered widths of the first plane and the emoji block must not share a place.
 static void rememberedWidths(void) {
     for (int round=0; round<2; round++) for (uint32_t c=0x20; c<0x21000; c++) {
@@ -1051,6 +1092,7 @@ static void rememberedWidths(void) {
 int main(int argc, char **argv) {
     sameOnEveryPath();
     rememberedWidths();
+    wideRows();
     gapOnUnknownRow();
     savedEnd();
     manyPens();

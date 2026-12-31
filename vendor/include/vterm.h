@@ -547,6 +547,8 @@ typedef struct {
   int (*sb_pushpacked)(int cols, const void *row, size_t bytes, bool reverse, void *user);
   // Stored prefix then either one pen or full run templates. The suffix is blank.
   int (*sb_pushpacked_prefix)(int cols, int used, const void *row, size_t bytes, bool reverse, void *user);
+  // The same for any single characters, UINT32_MAX for the second half of a wide one, with full run templates.
+  int (*sb_pushwide)(int cols, int used, const uint32_t *text, const void *runs, size_t bytes, bool reverse, void *user);
 } VTermScreenCallbacks;
 
 const void *vterm_screen_row(const VTermScreen *screen, int row);

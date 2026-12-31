@@ -39,7 +39,7 @@ struct ScrollRow {
     VTermScreenCell cells[ScrollCols];
 };
 
-enum RowFormat { RawCells, EncodedText, PackedCells, WidePackedCells };
+enum RowFormat { RawCells, EncodedText, PackedCells, HalfPackedCells, WidePackedCells };
 enum { PenBytes = sizeof(uint32_t) + 2*sizeof(VTermColor),
        CellBytes = VTERM_MAX_CHARS_PER_CELL*sizeof(uint32_t) + PenBytes };
 
@@ -158,7 +158,7 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
     line->packed = format == PackedCells;
     line->packedCols = used;
     line->uniform = line->packed && size == used + PenBytes;
-    line->widePacked = format == WidePackedCells;
+    line->widePacked = format == WidePackedCells ? 4 : format == HalfPackedCells ? 2 : 0;
     line->reverse = reverse;
     vterm_copy_bytes(line->cells, cells, size);
     commitLine(t,line,cols);
@@ -267,6 +267,22 @@ static int pushPacked(int cols, int used, const void *cells, size_t size, bool r
     return saveLine(t,cols,cells,size,reverse,PackedCells,used);
 }
 
+// Two bytes hold most characters. Then 0xffff stands for the second half of a wide one.
+static int pushWide(int cols, int used, const uint32_t *text, const void *runs, size_t size, bool reverse, void *ctx) {
+    Terminal *t = ctx;
+    uint32_t row[512+(64+2)*CellBytes/sizeof(uint32_t)];
+    if (cols < 3 || cols > 512 || (unsigned)used > cols || !size || size%CellBytes || used*sizeof *text+size > sizeof row) return 0;
+    if (t->limit && !reserveRow(t,cols*CellBytes)) return 0;
+    uint32_t all = 0;
+    for (int i=0; i<used; i++) all |= text[i]+1;
+    bool half = !(all>>16);
+    size_t bytes = used*(half ? 2 : 4);
+    if (half) for (int i=0; i<used; i++) ((uint16_t *)row)[i] = text[i];
+    else memcpy(row,text,bytes);
+    memcpy((unsigned char *)row+bytes,runs,size);
+    return saveLine(t,cols,row,bytes+size,reverse,half ? HalfPackedCells : WidePackedCells,used);
+}
+
 static int push(int cols, const void *cells, size_t size, bool reverse, void *ctx) {
     Terminal *t = ctx;
     unsigned char packed[1024];
@@ -286,7 +302,7 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
 
 static void unpackRow(const Line *line, unsigned char *cell) {
     const unsigned char *bytes = line->cells;
-    size_t width = line->widePacked ? sizeof(uint32_t) : 1;
+    size_t width = line->widePacked ? line->widePacked : 1;
     int cols = line->cols, used = line->packedCols;
     const unsigned char *run = bytes+used*width;
     unsigned char one[CellBytes];
@@ -302,6 +318,7 @@ static void unpackRow(const Line *line, unsigned char *cell) {
         for (; i<end; i++) {
             uint32_t ch = 0;
             if (i<used) memcpy(&ch,bytes+i*width,width);
+            if (width==2 && ch==0xffff) ch = UINT32_MAX;
             memcpy(cell,run,CellBytes);
             memcpy(cell,&ch,sizeof ch);
             cell += CellBytes;
@@ -444,7 +461,7 @@ static int queryColor(int command, VTermStringFragment s, void *ctx) {
 
 void terminalInit(Terminal *t, int rows, int cols) {
     static const VTermScreenCallbacks callbacks = {
-        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_pushpacked_prefix=pushPacked, .sb_popline=pop, .sb_clear=clearHistory
+        .settermprop=property, .bell=ringBell, .sb_pushrow=push, .sb_pushpacked_prefix=pushPacked, .sb_pushwide=pushWide, .sb_popline=pop, .sb_clear=clearHistory
     };
     static const unsigned palette[] = {
         0x232936, 0xFF7988, 0x72DCB0, 0xF7CD7F, 0x83AFFF, 0xCA9CFF, 0x60D8E9, 0xCDD6E4,
