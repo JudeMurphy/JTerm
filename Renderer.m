@@ -309,7 +309,7 @@ retry:
             const uint32_t *atlas = _ascii[style.attrs.bold + 2*style.attrs.italic];
             int col;
             for (col=0; col<used; col++) {
-                uint32_t pos = text[col] == ' ' ? UINT16_MAX : atlas[text[col]];
+                uint32_t pos = text[col] <= ' ' ? UINT16_MAX : atlas[text[col]];
                 if (!pos) break;
                 line[col] = base;
                 line[col].x = (uint16_t)pos;

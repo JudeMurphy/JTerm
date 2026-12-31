@@ -839,7 +839,65 @@ static void erasedTail(void) {
     terminalFree(&t);
 }
 
+// The hidden half of a wide character keeps an old pen that nothing reads.
+static void sameText(Terminal *a, Terminal *b) {
+    VTermPos p, q;
+    vterm_state_get_cursorpos(a->state,&p);
+    vterm_state_get_cursorpos(b->state,&q);
+    assert(p.row==q.row && p.col==q.col && a->history==b->history);
+    for (int row=-a->history; row<a->rows; row++) for (int col=0; col<a->cols; col++) {
+        VTermScreenCell x=terminalCell(a,row,col), y=terminalCell(b,row,col);
+        assert(x.chars[0]==y.chars[0]);
+        if (x.chars[0]==UINT32_MAX) continue;
+        for (int i=0; i<VTERM_MAX_CHARS_PER_CELL && x.chars[i]; i++) assert(x.chars[i]==y.chars[i]);
+        assert(x.width==y.width && !memcmp(&x.attrs,&y.attrs,sizeof x.attrs));
+        assert(vterm_color_is_equal(&x.fg,&y.fg) && vterm_color_is_equal(&x.bg,&y.bg));
+    }
+}
+
+// Rows of every width up to 256: in one piece, byte by byte, and with all rows expanded to cells after
+// each part. Tabs and moves leave gaps, pens change anywhere, and the last rows go to the history.
+static void sameOnEveryPath(void) {
+    static const char *const parts[] = {
+        "a", "word ", "\t", "\t\t", "\033[5C", "\033[31m", "\033[0m", "\033[48;5;17m", "\033[K", "0123456789abcdef",
+        "\303\251", "\347\225\214", "\360\237\230\200", "\342\234\205", "e\314\201", "\033[4m", "\033[12G", "x\r\ty"
+    };
+    enum { Rows = 4 };
+    seed = 77;
+    for (int cols=3; cols<=256; cols++) {
+        Terminal whole, bytes, cells;
+        terminalInit(&whole,Rows,cols);
+        terminalInit(&bytes,Rows,cols);
+        terminalInit(&cells,Rows,cols);
+        char text[8192];
+        size_t n = 0, ends[2000];
+        int count = 0;
+        for (int row=0; row<3*Rows; row++) {
+            for (size_t start=n; n-start < cols; ends[count++]=n) {
+                // Every third row holds only text and tabs.
+                const char *part = parts[pick(row%3 ? sizeof parts/sizeof *parts : 4)];
+                n += strlen(strcpy(text+n,part));
+            }
+            n += strlen(strcpy(text+n,row%4 ? "\r\n" : "\n"));
+            ends[count++] = n;
+        }
+        assert(n < sizeof text && count < 2000);
+        terminalFeed(&whole,text,n);
+        for (size_t i=0; i<n; i++) terminalFeed(&bytes,text+i,1);
+        for (size_t i=0, at=0; i<count; at=ends[i++]) {
+            terminalFeed(&cells,text+at,ends[i]-at);
+            for (int row=0; row<Rows; row++) terminalCell(&cells,row,0);
+        }
+        sameText(&whole,&bytes);
+        sameText(&whole,&cells);
+        terminalFree(&whole);
+        terminalFree(&bytes);
+        terminalFree(&cells);
+    }
+}
+
 int main(int argc, char **argv) {
+    sameOnEveryPath();
     erasedTail();
     emptyArgument();
     resetPen();

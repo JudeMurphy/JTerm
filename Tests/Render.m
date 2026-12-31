@@ -138,6 +138,12 @@ int main(void) { @autoreleasepool {
     terminalFeed(&t,repaint,strlen(repaint));
     size_t repainted = compareFrame(renderer,full,&t,0,YES);
     if (repainted) return fprintf(stderr,"Converted %zu cells for four cached ASCII rows\n",repainted),1;
+    // Cells that a tab skips stay in the compact row.
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&t,0,NO);
+    const char *gap = "\033[H\033[2K12\t34";
+    terminalFeed(&t,gap,strlen(gap));
+    size_t skipped = compareFrame(renderer,full,&t,0,NO);
+    if (skipped) return fprintf(stderr,"Converted %zu cells for a row with a tab\n",skipped),1;
     // A second grid can have the same byte count but cover fewer rows.
     Terminal wide;
     terminalInit(&wide,2,20);

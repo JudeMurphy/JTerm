@@ -297,6 +297,35 @@ int vterm_screen_resetpen(VTermState *state)
   return 1;
 }
 
+// Keep the finished pen run that ends at used. Fails when the row has no room left.
+static inline __attribute__((always_inline)) bool save_run(const VTermScreen *screen, RowTail *tail, unsigned char *text)
+{
+  // Reserve the last two templates for the active pen and erased suffix.
+  if(tail->runs >= SavedPens ||
+     screen->cols + (tail->runs+3)*sizeof(ScreenCell) > screen->cols*sizeof(ScreenCell))
+    return false;
+  ScreenCell run = { .chars = { tail->used }, .pen = tail->ink };
+  memcpy(text + screen->cols + tail->runs*sizeof run, &run, sizeof run);
+  tail->runs++;
+  tail->clean_suffix = false;
+  return true;
+}
+
+// A tab or cursor move leaves blank cells before the next text. Zero bytes keep them compact.
+static __attribute__((noinline)) bool fill_gap(const VTermScreen *screen, RowTail *tail, unsigned char *text, int col)
+{
+  if(!tail->valid || (!tail->plain && tail->used))
+    return false;
+  if(tail->used && memcmp(&tail->ink, &tail->blank, sizeof tail->ink) && !save_run(screen, tail, text))
+    return false;
+  if(!tail->plain) tail->clean_suffix = true;
+  tail->plain = true;
+  tail->ink = tail->blank;
+  memset(text + tail->used, 0, col - tail->used);
+  tail->used = col;
+  return true;
+}
+
 // A single pen and damage rectangle for a run on one normal-width row.
 int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
 {
@@ -324,18 +353,12 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
     bool compact = n == screen->cols || (tail->valid && !p.col && n >= tail->used);
     if(compact)
       tail->runs = 0;
-    else if(tail->plain && p.col <= tail->used && (!tail->runs || p.col == tail->used)) {
+    else if((p.col <= tail->used || fill_gap(screen, tail, text, p.col)) &&
+            tail->plain && (!tail->runs || p.col == tail->used)) {
       if(!memcmp(&tail->ink, &pen, sizeof pen))
         compact = true;
-      else if(p.col == tail->used && tail->runs < SavedPens &&
-              screen->cols + (tail->runs+3)*sizeof(ScreenCell) <= screen->cols*sizeof(ScreenCell)) {
-        // Reserve the last two templates for the active pen and erased suffix.
-        ScreenCell run = { .chars = { p.col }, .pen = tail->ink };
-        memcpy(text + screen->cols + tail->runs*sizeof run, &run, sizeof run);
-        tail->runs++;
-        tail->clean_suffix = false;
-        compact = true;
-      }
+      else if(p.col == tail->used)
+        compact = save_run(screen, tail, text);
     }
     if(compact) {
       vterm_copy_bytes(text + p.col, bytes, n);
