@@ -512,10 +512,13 @@ static void encodedControls(void) {
     for (int i=0; i<5; i++) assert(terminalCell(&t,0,i).chars[0]==want[i]);
     terminalFree(&t);
     for (int c=0x80; c<0xa0; c++) {
-        const char control[] = { '\xc2', c };
+        const char control[] = { '\xc2', c, '\xc2', '\xa0', 'z' };
         terminalInit(&t,2,4);
-        terminalFeed(&t,control,sizeof control);
+        terminalFeed(&t,control,2);
         assert(!terminalCell(&t,0,0).chars[0]);
+        // A no-break space in the same write stays.
+        terminalFeed(&t,control,sizeof control);
+        assert(terminalCell(&t,0,0).chars[0]==0xa0 && terminalCell(&t,0,1).chars[0]=='z');
         terminalFree(&t);
     }
 }
@@ -903,6 +906,69 @@ static void sameOnEveryPath(void) {
     }
 }
 
+// Inserted or deleted cells, the other screen and a new size forget where the text of each row ends.
+// A tab that comes after them, and the way to the history, must leave that text alone.
+static void gapOnUnknownRow(void) {
+    static const char *const forget[] = { "\033[@", "\033[P", "\033[?1049h\033[?1049l", "" };
+    for (size_t i=0; i<sizeof forget/sizeof *forget; i++) {
+        Terminal t;
+        terminalInit(&t,3,24);
+        feedText(&t,"\033[2;1Habcdefghijklmnop\033[1;1H");
+        feedText(&t,forget[i]);
+        if (!*forget[i]) terminalResize(&t,3,30);
+        feedText(&t,"\033[2;1H\tX\tY");
+        for (int c=0; c<16; c++) assert(terminalCell(&t,1,c).chars[0] == (c==8 ? 'X' : 'a'+c));
+        assert(terminalCell(&t,1,16).chars[0]=='Y' && !terminalCell(&t,1,17).chars[0]);
+        terminalFree(&t);
+
+        // The same for a row with a wide character that leaves the screen.
+        terminalInit(&t,3,24);
+        feedText(&t,"\033[2;1H\347\225\214cdefghijklmnop\033[1;1H");
+        feedText(&t,forget[i]);
+        if (!*forget[i]) terminalResize(&t,3,30);
+        feedText(&t,"\033[3;1H\r\n\n");
+        assert(t.history==2 && terminalCell(&t,-1,0).chars[0]==0x754c && terminalCell(&t,-1,0).width==2);
+        for (int c=2; c<16; c++) assert(terminalCell(&t,-1,c).chars[0] == 'a'+c);
+        assert(!terminalCell(&t,-1,16).chars[0]);
+        terminalFree(&t);
+    }
+}
+
+// More colors than a compact row keeps: text and colors survive in the row and in history.
+static void manyPens(void) {
+    for (int count=60; count<=150; count+=90) for (int saved=0; saved<2; saved++) {
+        Terminal t;
+        terminalInit(&t,2,200);
+        for (int i=0; i<count; i++) {
+            char pen[16];
+            sprintf(pen,"\033[%dm%c",31+i%6,'a'+i%26);
+            feedText(&t,pen);
+        }
+        if (saved) feedText(&t,"\033[0m\r\n\r\n");
+        for (int i=0; i<count; i++) {
+            VTermScreenCell cell = terminalCell(&t,-saved,i), same = terminalCell(&t,-saved,i%6), next = terminalCell(&t,-saved,i+1);
+            assert(cell.chars[0] == 'a'+i%26 && terminalRGB(&t,cell.fg) == terminalRGB(&t,same.fg));
+            assert(terminalRGB(&t,cell.fg) != terminalRGB(&t,next.fg));
+        }
+        terminalFree(&t);
+    }
+}
+
+// Erased accents leave their second code point behind. The saved row must still end in one empty run.
+static void savedEnd(void) {
+    Terminal t;
+    terminalInit(&t,2,60);
+    for (int i=0; i<20; i++) feedText(&t,"e\314\201x");
+    feedText(&t,"\r\033[44m\033[K\347\225\214\033[0m\r\n\r\n");
+#ifndef M4TERM_REFERENCE
+    assert(terminalHistoryLine(&t,-1)->widePacked);
+#endif
+    const VTermScreenCell wide = terminalCell(&t,-1,0), first = terminalCell(&t,-1,2), last = terminalCell(&t,-1,59);
+    assert(wide.chars[0]==0x754c && wide.width==2 && !first.chars[0] && !last.chars[0]);
+    assert(VTERM_COLOR_IS_INDEXED(&first.bg) && vterm_color_is_equal(&first.bg,&last.bg) && vterm_color_is_equal(&first.bg,&wide.bg));
+    terminalFree(&t);
+}
+
 // Remembered widths of the first plane and the emoji block must not share a place.
 static void rememberedWidths(void) {
     for (int round=0; round<2; round++) for (uint32_t c=0x20; c<0x21000; c++) {
@@ -914,6 +980,9 @@ static void rememberedWidths(void) {
 int main(int argc, char **argv) {
     sameOnEveryPath();
     rememberedWidths();
+    gapOnUnknownRow();
+    savedEnd();
+    manyPens();
     erasedTail();
     emptyArgument();
     resetPen();

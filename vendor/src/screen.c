@@ -42,7 +42,7 @@ typedef struct
   ScreenPen pen;
 } ScreenCell;
 
-enum { SavedPens = 8 };
+enum { SavedPens = 64 };
 
 typedef struct {
   ScreenPen blank, ink;
