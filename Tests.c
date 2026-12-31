@@ -1019,6 +1019,27 @@ static void savedEnd(void) {
     terminalFree(&t);
 }
 
+// The second half of a wide character has the pen of the first. It used to keep what stood
+// there before, so a copy had a space behind a letter written over hidden text.
+static void secondHalf(void) {
+    static const char *const letters[] = {"\346\227\245","\346\227\245\314\201"}; // The second one takes the general path.
+    for (int i=0; i<2; i++) {
+        terminalInit(&t,2,20);
+        FEED("\033[8;41mhidden\033[0;1;32m\r");
+        feedText(&t,letters[i]);
+        VTermScreenCell first = terminalCell(&t,0,0), second = terminalCell(&t,0,1);
+        assert(first.width == 2 && second.chars[0] == UINT32_MAX);
+        assert(first.attrs.bold && !memcmp(&first.attrs,&second.attrs,sizeof first.attrs));
+        assert(vterm_color_is_equal(&first.fg,&second.fg) && vterm_color_is_equal(&first.bg,&second.bg));
+        // Protected text stays in a selective erase, as a whole.
+        FEED("\033[2J\033[1;1H\033[1\"q");
+        feedText(&t,letters[i]);
+        FEED("\033[0\"qx\033[?1K");
+        assert(terminalCell(&t,0,0).width == 2 && !terminalCell(&t,0,2).chars[0]);
+        terminalFree(&t);
+    }
+}
+
 // Remembered widths of the first plane and the emoji block must not share a place.
 static void rememberedWidths(void) {
     for (int round=0; round<2; round++) for (uint32_t c=0x20; c<0x21000; c++) {
@@ -1042,6 +1063,7 @@ int main(int argc, char **argv) {
     randomStreams();
     scanPause();
     insertWide();
+    secondHalf();
     mixedRuns();
     doubleWidthInOneColumn();
     repeatWithoutWidth();

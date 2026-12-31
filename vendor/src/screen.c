@@ -266,9 +266,6 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   if(i < VTERM_MAX_CHARS_PER_CELL)
     cell->chars[i] = 0;
 
-  for(int col = 1; col < info->width && pos.col + col < screen->cols; col++)
-    getcell(screen, pos.row, pos.col + col)->chars[0] = (uint32_t)-1;
-
   VTermRect rect = {
     .start_row = pos.row,
     .end_row   = pos.row+1,
@@ -280,6 +277,13 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   cell->pen.protected_cell = info->protected_cell;
   cell->pen.dwl            = info->dwl;
   cell->pen.dhl            = info->dhl;
+
+  // The second half of a wide character has the same pen.
+  for(int col = 1; col < info->width && pos.col + col < screen->cols; col++) {
+    ScreenCell *half = getcell(screen, pos.row, pos.col + col);
+    half->chars[0] = (uint32_t)-1;
+    half->pen = cell->pen;
+  }
 
   damagerect(screen, rect);
 
@@ -407,8 +411,10 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
     cell->chars[0] = points[n++];
     cell->chars[1] = 0;
     cell->pen = pen;
-    if(width == 2)
+    if(width == 2) {
       cell[1].chars[0] = (uint32_t)-1;
+      cell[1].pen = pen;
+    }
     last = col;
     col += width;
     if(next < 0)
