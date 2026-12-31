@@ -79,6 +79,28 @@ These are 31 shuffled pairs of `cf24e19` and `9b15ca9` on the M3 Ultra on Decemb
 
 Some frames became slower. Preparing an unchanged history view took 0.061 µs instead of 0.057 at 80 × 24 and 0.061 instead of 0.059 on two larger grids, 3 to 7% longer. Moving one line through history took 2 to 3% longer at 80 × 24 and 240 × 92. Short and full log lines took 1 to 5% longer, on the larger grids also empty screens, Unicode and the edit of one line. Full screen repaints took 2 to 3% longer to parse.
 
+### Test results, tables and progress lines
+
+Rows with boxes, check marks and emoji, and the colored lines of test runners, now go through the parser many at a time. Thousands of processor cycles for each KiB of output that arrives in pieces of 64 KiB and of 4 KiB, before → after.
+
+| Output | 64 KiB | 4 KiB |
+|---|---:|---:|
+| Jest results | 14.5 → 2.1 | 15.0 → 10.0 |
+| Bullets and check marks | 16.0 → 2.8 | 16.4 → 12.4 |
+| Boxes | 12.1 → 3.8 | 13.0 → 10.0 |
+| Table | 3.1 → 2.6 | 15.3 → 10.8 |
+| Search hits with colors | 6.4 → 2.5 | 7.9 → 8.0, tie |
+| Progress spinner | 15.8 → 12.7 | 15.6 → 12.7 |
+| Emoji | 5.0 → 4.3 | 15.9 → 13.9 |
+| Screens drawn with Ink | 11.7 → 10.2 | 11.6 → 10.2 |
+| Plain words | 2.0 → 0.63 | 2.06 → 2.14, slower |
+| Colored diff | 1.81 → 1.94, slower | 4.45 → 4.54, tie |
+| Colored `ls` | 1.23 → 1.29, slower | 2.96 → 3.02, tie |
+
+These are 31 shuffled pairs of `2cc9933` and `4915538` on the M3 Ultra on December 31, 2026. The new build was ahead in at least 30 pairs of each faster row. Colored `ls` took 4% more cycles, the diff 7% and plain words in small pieces 4%. Results of pytest, CTest and curl took up to 3% more, with 20% more instructions for pytest.
+
+A tab spends most of its time waiting for its program, so whole tabs gain less. Each one received 100,000 bytes at 80 columns, 21 pairs. With 10 tabs tables were done in 12.0 ms instead of 14.4, spinners in 12.2 instead of 14.0, emoji in 14.1 instead of 15.9, Jest results in 11.3 instead of 12.7 and boxes in 11.2 instead of 12.0. The other seven recordings were ties. With 30 tabs Jest results went from 36.7 to 33.4 ms, spinners from 54.0 to 51.4, emoji were ahead in 17 pairs and the rest were ties. With one tab all twelve were ties, with 10 to 31% less processor time for six of them.
+
 ## Concurrent terminal output
 
 JTerm drains ready output on two serial queues. At most two readers wait for another piece. If a third tries, readers switch to immediate delivery for a millisecond. A continuing stream can wait on a worker while a new neighbor accepts keys. A slow consumer pauses only its own tab. Each reader can queue four chunks and hold one more. Idle tabs need no extra wait descriptors.
