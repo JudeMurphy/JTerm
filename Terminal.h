@@ -33,6 +33,7 @@ typedef struct {
     int misses; // Row scans in a row that skipped nothing.
     Line *lines;
     struct RowPage *page, *spare;
+    struct Batch *batch; // Rows that go to the history behind those still on the screen.
 #ifdef M4TERM_TEST
     bool failHistoryPages;
 #endif

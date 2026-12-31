@@ -4,6 +4,7 @@
 unsafe extern "C" {
     fn vterm_unicode_width(cp: u32) -> i32;
     fn vterm_unicode_is_combining(cp: u32) -> i32;
+    fn vterm_unicode_columns(cp: u32) -> i32;
     fn abort() -> !;
 }
 
@@ -336,8 +337,40 @@ struct Prefix<'a> {
     styles: usize,
 }
 
-// Accept only complete, self-contained rows. Anything ambiguous stays with libvterm.
-fn simple_line<'a>(bytes: &'a [u8], cols: usize, prefix: &mut Prefix<'a>) -> Option<usize> {
+/// Marks the start of a row that goes on where the row before reached the last column.
+const WRAPPED: usize = 1 << (usize::BITS - 1);
+
+struct Rows<'a> {
+    starts: &'a mut [usize; 1025],
+    count: usize,
+    line: usize,
+    bound: usize,
+    wrap: bool,
+}
+
+impl Rows<'_> {
+    // Give up on a row with too many bytes for the history. The last two are the CRLF
+    // of a line.
+    #[inline]
+    fn end(&mut self, end: usize, wrapped: usize) -> Option<()> {
+        let end = self.line + end;
+        let bytes = end - (self.starts[self.count] & !WRAPPED);
+        if self.count == 1024 || bytes > self.bound + if wrapped == 0 { 2 } else { 0 } {
+            return None;
+        }
+        self.count += 1;
+        self.starts[self.count] = end | wrapped;
+        Some(())
+    }
+}
+
+// Accept only complete lines whose rows are self-contained. Anything ambiguous stays with libvterm.
+fn simple_line<'a>(
+    bytes: &'a [u8],
+    cols: usize,
+    prefix: &mut Prefix<'a>,
+    rows: &mut Rows,
+) -> Option<usize> {
     let mut style_bytes = 0;
     let mut i = 0;
     if !prefix.bytes.is_empty() && bytes.starts_with(prefix.bytes) {
@@ -346,14 +379,117 @@ fn simple_line<'a>(bytes: &'a [u8], cols: usize, prefix: &mut Prefix<'a>) -> Opt
     }
     if i < bytes.len() && printable(bytes[i]) {
         i += ascii(&bytes[i..]);
-        if bytes[i..].starts_with(b"\r\n") {
-            return (i - style_bytes < cols).then_some(i + 2);
+        if i - style_bytes <= cols && bytes[i..].starts_with(b"\r\n") {
+            rows.end(i + 2, 0)?;
+            return Some(i + 2);
         }
     }
-    finish_line(bytes, cols, prefix, i, style_bytes)
+    finish_line(bytes, cols, prefix, i, style_bytes, rows)
+}
+
+// What each parameter of an SGR keeps of the pen and adds to it, as in vterm_state_setpen.
+// The pen has one bit for each attribute that may differ from the default one.
+const SGR: [(u16, u16); 108] = {
+    const FOREGROUND: u16 = 1 << 10;
+    const BACKGROUND: u16 = 1 << 11;
+    let mut table = [(!0, 1 << 12); 108];
+    let mut n = 0;
+    while n < table.len() {
+        table[n] = match n {
+            0 => (0, 0),
+            1..=9 => (!0, 1 << n),
+            21 => (!0, 1 << 4),
+            // Bold, and the faint text that libvterm ignores.
+            22 => (!(1 << 1 | 1 << 2), 0),
+            23..=29 => (!(1 << (n - 20)), 0),
+            30..=38 | 90..=97 => (!0, FOREGROUND),
+            39 => (!FOREGROUND, 0),
+            40..=48 | 100..=107 => (!0, BACKGROUND),
+            49 => (!BACKGROUND, 0),
+            _ => table[n],
+        };
+        n += 1;
+    }
+    table
+};
+
+// Apply one SGR to the pen and return the length of its parameters.
+#[inline]
+fn sgr(bytes: &[u8], pen: &mut u16) -> Option<usize> {
+    // A reset or a single color is common in source listings.
+    let (n, len) = match *bytes {
+        [b'm', ..] => (0, 1),
+        [a @ b'0'..=b'9', b'm', ..] => (a - b'0', 2),
+        [a @ b'0'..=b'9', b @ b'0'..=b'9', b'm', ..] => ((a - b'0') * 10 + (b - b'0'), 3),
+        // One of the 256 colors, as rustc prints them.
+        [a @ (b'3' | b'4'), b'8', b';', b'5', b';', b'0'..=b'9', ref rest @ ..] => {
+            let more = rest.iter().take(2).take_while(|b| b.is_ascii_digit()).count();
+            if rest.get(more) != Some(&b'm') {
+                return long_sgr(bytes, pen);
+            }
+            ((a - b'0') * 10 + 8, more + 7)
+        }
+        _ => return long_sgr(bytes, pen),
+    };
+    let (keep, add) = SGR[usize::from(n)];
+    *pen = *pen & keep | add;
+    Some(len)
+}
+
+fn long_sgr(bytes: &[u8], pen: &mut u16) -> Option<usize> {
+    let (mut n, mut digits, mut skip, mut palette) = (0, 0, 0, false);
+    for (i, &b) in bytes.iter().take(33).enumerate() {
+        match b {
+            b'0'..=b'9' if digits < 3 => {
+                n = n * 10 + usize::from(b - b'0');
+                digits += 1;
+                continue;
+            }
+            b';' | b'm' => (),
+            _ => return None,
+        }
+        if palette {
+            palette = false;
+            skip = match n {
+                2 => 3,
+                5 => 1,
+                _ => return None,
+            };
+        } else if skip != 0 {
+            skip -= 1;
+        } else {
+            let (keep, add) = *SGR.get(n)?;
+            *pen = *pen & keep | add;
+            palette = n == 38 || n == 48;
+        }
+        if b == b'm' {
+            return (!palette && skip == 0).then_some(i + 1);
+        }
+        (n, digits) = (0, 0);
+    }
+    None
+}
+
+// One character of two to four bytes, if they are valid.
+#[inline]
+fn character(bytes: &[u8]) -> Option<char> {
+    let tail = |b: u8| u32::from(b & 0x3f);
+    let (scalar, least) = match *bytes {
+        [a @ 0xc2..=0xdf, b @ 0x80..=0xbf] => (u32::from(a & 0x1f) << 6 | tail(b), 0x80),
+        [a @ 0xe0..=0xef, b @ 0x80..=0xbf, c @ 0x80..=0xbf] => {
+            (u32::from(a & 0x0f) << 12 | tail(b) << 6 | tail(c), 0x800)
+        }
+        [a @ 0xf0..=0xf4, b @ 0x80..=0xbf, c @ 0x80..=0xbf, d @ 0x80..=0xbf] => {
+            let scalar = u32::from(a & 7) << 18 | tail(b) << 12 | tail(c) << 6 | tail(d);
+            (scalar, 0x10000)
+        }
+        _ => return None,
+    };
+    char::from_u32(scalar).filter(|_| scalar >= least)
 }
 
 // Avoid carrying the UTF-8 and SGR decoder through complete plain rows.
+// The columns of the current row are i - style_bytes: every byte that takes none counts as style.
 #[inline(never)]
 fn finish_line<'a>(
     bytes: &'a [u8],
@@ -361,59 +497,48 @@ fn finish_line<'a>(
     prefix: &mut Prefix<'a>,
     mut i: usize,
     mut style_bytes: usize,
+    rows: &mut Rows,
 ) -> Option<usize> {
-    let (mut text, mut styled) = (i != 0, false);
-    while i < bytes.len() {
-        match bytes[i] {
-            32..=126 => {
-                // Reuse only complete scalars and SGR with a default pen.
-                if text && !styled {
+    // Nothing but styles so far, and rows or marks that the next line cannot reuse.
+    const EMPTY: u16 = 1;
+    const OWN: u16 = 2;
+    let (mut state, mut pen) = (if i == 0 { EMPTY } else { 0 }, 0u16);
+    let mut wrap = rows.wrap;
+    loop {
+        // The character that no longer fits scrolls. Its pen colors the new row, so only
+        // the default one leaves rows that can be replayed one by one.
+        while i - style_bytes > cols {
+            if pen != 0 || !wrap {
+                return None;
+            }
+            style_bytes += cols;
+            rows.end(style_bytes, WRAPPED)?;
+            state = OWN;
+        }
+        let rest = bytes.get(i..)?;
+        match *rest {
+            [32..=126, ..] => {
+                // Reuse only complete scalars and SGR with a default pen, in one row.
+                if state | pen == 0 {
                     *prefix = Prefix {
                         bytes: &bytes[..i],
                         styles: style_bytes,
                     };
                 }
-                text = true;
-                i += ascii(&bytes[i..]);
+                state &= OWN;
+                i += ascii(rest);
             }
-            b'\r' if (text || i == 0) && !styled && bytes.get(i + 1) == Some(&b'\n') => {
-                // SGR changes the pen without advancing the cursor. Reserve one
-                // column to keep all possible wrapping with the full parser.
-                return (i - style_bytes < cols).then_some(i + 2);
+            [b'\r', b'\n', ..] if (state != EMPTY || i == 0) && pen == 0 => {
+                rows.end(i + 2, 0)?;
+                return Some(i + 2);
             }
-            27 if bytes.get(i + 1) == Some(&b'[') => {
-                i += 2;
-                // A reset or a single color is common in source listings.
-                let simple = match &bytes[i..] {
-                    [b'm', ..] => Some((1, false)),
-                    [n @ b'0'..=b'9', b'm', ..] => Some((2, *n != b'0')),
-                    [b'0'..=b'9', b'0'..=b'9', b'm', ..] => Some((3, true)),
-                    _ => None,
-                };
-                if let Some((len, ink)) = simple {
-                    styled = ink;
-                    style_bytes += len + 2;
-                    i += len;
-                    continue;
-                }
-                let start = i;
-                let mut digits = 0;
-                while i - start < 32 && *bytes.get(i)? != b'm' {
-                    match bytes[i] {
-                        b';' => digits = 0,
-                        b'0'..=b'9' if digits < 3 => digits += 1,
-                        _ => return None,
-                    }
-                    i += 1;
-                }
-                if bytes.get(i) != Some(&b'm') {
-                    return None;
-                }
-                style_bytes += i - start + 3;
-                styled = i != start && &bytes[start..i] != b"0";
-                i += 1;
+            [27, b'[', ref style @ ..] => {
+                let len = sgr(style, &mut pen)? + 2;
+                style_bytes += len;
+                i += len;
             }
-            b @ 0xc2..=0xf4 => {
+            [b @ 128..=255, ..] => {
+                // The next step waits for this length, so take it from the first byte alone.
                 let n = if b < 0xe0 {
                     2
                 } else if b < 0xf0 {
@@ -421,24 +546,49 @@ fn finish_line<'a>(
                 } else {
                     4
                 };
-                let scalar = core::str::from_utf8(bytes.get(i..i + n)?)
-                    .ok()?
-                    .chars()
-                    .next()?;
-                if scalar < '\u{a0}'
-                    || (!text && unsafe { vterm_unicode_is_combining(scalar as u32) } != 0)
-                {
+                let scalar = character(rest.get(..n)?)?;
+                if scalar < '\u{a0}' {
                     return None;
                 }
-                text = true;
+                // Lines and blocks of tables and boxes are frequent and take one column.
+                let mut width = match scalar {
+                    '\u{2500}'..='\u{259f}' => 1,
+                    _ => unsafe { vterm_unicode_columns(scalar as u32) as usize },
+                };
+                if width == 0 {
+                    // A mark joins the character before it, also at the end of a row.
+                    if state == EMPTY && unsafe { vterm_unicode_is_combining(scalar as u32) } != 0 {
+                        return None;
+                    }
+                    // A few have a width of their own. libvterm adds it for the first five
+                    // of a character, so this is only an upper bound: leave wrapping to it.
+                    width = usize::try_from(unsafe { vterm_unicode_width(scalar as u32) }).ok()?;
+                    if width != 0 {
+                        if i - style_bytes + width >= cols {
+                            return None;
+                        }
+                        wrap = false;
+                        state = OWN;
+                    }
+                } else if i - style_bytes + width > cols {
+                    if pen != 0 || !wrap {
+                        return None;
+                    }
+                    style_bytes = i;
+                    rows.end(i, WRAPPED)?;
+                    state = OWN;
+                }
+                state &= OWN;
                 i += n;
+                style_bytes += n - width;
             }
             _ => return None,
         }
     }
-    None
 }
 
+/// Finds complete lines and writes where each of their rows begins, and the end of the last.
+///
 /// # Safety
 /// data spans len bytes, offsets points to 1025 distinct writable entries,
 /// rows >= 2 and cols <= 65535. The two buffers must not overlap.
@@ -448,24 +598,32 @@ pub unsafe extern "C" fn scan_rows(
     len: usize,
     cols: usize,
     rows: usize,
+    wrap: bool,
     offsets: *mut [usize; 1025],
 ) -> usize {
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
     let offsets = unsafe { &mut *offsets };
     offsets[0] = 0;
-    let (mut at, mut count, mut last_text) = (0, 0, 0);
-    // Allow bounded style overhead, but never exceed the u16 saved-row length.
-    // UTF-8 display width cannot exceed the non-SGR byte count.
-    let bound = (cols + 1025).min(u16::MAX as usize + 2);
+    // Where one character fills a row, the cursor never leaves column zero, and libvterm
+    // keeps the pending wrap through CR and LF. Only shorter rows are certain there.
+    let (cols, wrap) = if cols > 2 { (cols, wrap) } else { (cols.saturating_sub(1), false) };
+    let mut found = Rows {
+        starts: offsets,
+        count: 0,
+        line: 0,
+        // Allow bounded style overhead, but never exceed the u16 saved-row length.
+        bound: (cols + 1023).min(u16::MAX as usize),
+        wrap,
+    };
+    let (mut count, mut last_text) = (0, 0);
     let mut prefix = Prefix::default();
-    for end in &mut offsets[1..] {
-        let rest = &bytes[at..];
-        let Some(n) = simple_line(&rest[..rest.len().min(bound)], cols, &mut prefix) else {
+    while count < 1024 {
+        // A line that needs the full parser may already have some rows. They do not count.
+        let Some(n) = simple_line(&bytes[found.line..], cols, &mut prefix, &mut found) else {
             break;
         };
-        at += n;
-        *end = at;
-        count += 1;
+        count = found.count;
+        found.line += n;
         if n > 2 {
             last_text = count;
         }

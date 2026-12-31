@@ -35,19 +35,36 @@ static void sameScreen(Terminal *a, Terminal *b) {
 }
 
 static void prefixTest(void) {
-    extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
+    extern size_t scan_rows(const char *, size_t, size_t, size_t, bool, size_t (*)[1025]);
     size_t offsets[1025];
     // Same label, different suffix. A changed reset must end the batch even
-    // when its length is unchanged. Count the label but not SGR toward width.
+    // when its length is unchanged. Count the columns of the label and no SGR.
     const char data[] = "\033[32m界\033[0m a\r\n\033[32m界\033[0m bb\r\n\033[32m界\033[1m c\r\n";
-    assert(scan_rows(data,sizeof data-1,7,2,&offsets)==2);
-    assert(scan_rows(data,sizeof data-1,6,2,&offsets)==1);
-    assert(scan_rows(data,offsets[1]+5,7,2,&offsets)==1);
-    const char colors[] = "\033[33ma\033[m\r\n\033[1mb\033[0m\r\n\033[00mc\r\n";
-    assert(scan_rows(colors,sizeof colors-1,2,2,&offsets)==2);
-    assert(scan_rows(colors,sizeof colors-1,1,2,&offsets)==0);
+    assert(scan_rows(data,sizeof data-1,5,2,false,&offsets)==2);
+    assert(scan_rows(data,sizeof data-1,4,2,false,&offsets)==1);
+    assert(scan_rows(data,offsets[1]+5,7,2,true,&offsets)==1);
+    // The second line has one row more, which starts at its last letter.
+    assert(scan_rows(data,sizeof data-1,4,2,true,&offsets)==3);
+    assert(offsets[2]>>63 && data[offsets[2]<<1>>1]=='b' && offsets[3]==offsets[2]-(1ull<<63)+3);
+    const char colors[] = "\033[33ma\033[m\r\n\033[1mb\033[0m\r\n\033[00mc\r\n\033[001m\r\n";
+    assert(scan_rows(colors,sizeof colors-1,3,2,false,&offsets)==3);
+    assert(scan_rows(colors,sizeof colors-1,1,2,true,&offsets)==0);
+    // One character that fills the row leaves a pending wrap behind.
+    assert(scan_rows("界\r\n",5,2,2,true,&offsets)==0 && scan_rows("ab\r\n",4,2,2,true,&offsets)==0);
+    assert(scan_rows("界a\r\n",6,3,2,true,&offsets)==1 && scan_rows("か\xe3\x82\x99\r\n",8,4,2,true,&offsets)==0);
     const char invalid[] = "\033[1234mx\033[m\r\n";
-    assert(scan_rows(invalid,sizeof invalid-1,8,2,&offsets)==0);
+    assert(scan_rows(invalid,sizeof invalid-1,8,2,true,&offsets)==0);
+    // Too long for its value, a surrogate, past the last character, cut off
+    static const char *broken[] = {"a\xe0\x80\xaf\r\n","a\xf0\x82\x82\xac\r\n","a\xed\xa0\x80\r\n","a\xf4\x90\x80\x80\r\n","a\xe2\x94\r\n","a\xc3"};
+    for (int i=0; i<6; i++) assert(scan_rows(broken[i],strlen(broken[i]),20,2,true,&offsets)==0);
+    // The scanner counts these without asking for their width.
+    extern int vterm_unicode_columns(uint32_t);
+    for (uint32_t c=0x2500; c<0x25a0; c++) assert(vterm_unicode_columns(c)==1);
+    // A saved row has at most 65,535 bytes.
+    static char wide[65600] = "\033[m";
+    memset(wide+3,'x',sizeof wide-5);
+    memcpy(wide+sizeof wide-2,"\r\n",2);
+    assert(scan_rows(wide+3,sizeof wide-3,65535,2,true,&offsets)==2 && scan_rows(wide,sizeof wide,65535,2,true,&offsets)==0);
 }
 
 static int countDamage(VTermRect rect, void *user) {
@@ -184,7 +201,11 @@ static void batchTests(void) {
     // Only self-contained rows may bypass the parser. Include incomplete
     // sequences, leading combining characters, long styles and split CRLF.
     const char *cases[] = {"\xcc\x81", "\x1b[1mred", "\t", "\x1b[1234m",
-        "\x1b[38;2;21;31;45mOK\x1b[0m", "\x1b[2K", "a\177z", "é界😀"};
+        "\x1b[38;2;21;31;45mOK\x1b[0m", "\x1b[2K", "a\177z", "é界😀",
+        // The pen stays changed: another attribute, a color number that looks like a reset, no color.
+        "\x1b[1;31mred\x1b[39m", "\x1b[38;5;39mX", "\x1b[48;2;1;2;49mX", "\x1b[38;5;0mX", "\x1b[11mX\x1b[22m",
+        "\x1b[73mX\x1b[39;49m", "\x1b[4mX\x1b[21m", "\x1b[38;5mX\x1b[39m", "\x1b[38mX", "\x1b[0;7mX",
+        "か\xe3\x82\x99"}; // This mark is two columns wide
     for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
         size_t len=0;
         for (int j=0; j<1026; j++) len+=sprintf(buf+len,"%s\r\n",j%55 ? "row" : cases[i]);
@@ -196,6 +217,35 @@ static void batchTests(void) {
     terminalFree(&original);
     terminalFree(&t);
     puts("Batched history matches normal parsing across scroll, modes and resize.");
+}
+
+// Test runners and boxes end a style with its own reset, and have more bytes than columns.
+static void batchStyles(void) {
+    static const char *styles[][2] = {{"1","22"},{"2","22"},{"3","23"},{"4","24"},{"21","24"},{"5","25"},{"7","27"},
+        {"8","28"},{"9","29"},{"31","39"},{"97","39"},{"38;5;208","39"},{"38;2;1;2;3","39"},{"41","49"},{"107","49"},
+        {"48;5;22","49"},{"1;32;44","39;22;49"},{"0;4","0"},{"1;91","00"}};
+    static char buf[65536];
+    for (size_t i=0; i<sizeof styles/sizeof *styles; i++) {
+        for (int text=75; text<=78; text++) { // Up to the last column, over it by plain text, then by styled text
+            Terminal original;
+            terminalInit(&t,8,80);
+            terminalInit(&original,8,80);
+            size_t n = sprintf(buf,"\033[8H");
+            for (int j=0; j<60; j++) {
+                n += sprintf(buf+n,"│\033[%sm",styles[i][0]);
+                for (int k=0; k<text; k++) n += sprintf(buf+n,"─");
+                n += sprintf(buf+n,"界\033[%sm│\r\n",styles[i][1]);
+            }
+            terminalFeed(&t,buf,n);
+            vterm_input_write(original.vt,buf,n);
+            sameScreen(&t,&original);
+#ifndef M4TERM_REFERENCE
+            assert(!terminalHistoryLine(&t,-20)->encoded == (text==78));
+#endif
+            terminalFree(&original);
+            terminalFree(&t);
+        }
+    }
 }
 
 static void emptyHistory(void) {
@@ -999,6 +1049,7 @@ int main(int argc, char **argv) {
     shrinkBelowRegion();
     restoreOutsideWindow();
     encodedControls();
+    batchStyles();
     splitCharacters();
     compactHistory();
     emptyTitleFragment();

@@ -133,7 +133,23 @@ static inline void commitLine(Terminal *t, Line *line, int cols) {
     if (t->offset && t->offset < t->history) t->offset++;
 }
 
+struct Batch {
+    const char *data;
+    const size_t *offsets;
+    size_t count;
+    unsigned long long after; // Follows the row that scrolls out with this number.
+};
+
+static void saveBatch(Terminal *t, const char *data, size_t count, const size_t *offsets);
+
+static void releaseBatch(Terminal *t) {
+    const struct Batch *batch = t->batch;
+    t->batch = NULL;
+    saveBatch(t,batch->data,batch->count,batch->offsets);
+}
+
 static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool reverse, enum RowFormat format, int used) {
+    if (t->batch && t->scrolled >= t->batch->after) releaseBatch(t);
     if (!t->limit) { t->scrolled++; return 1; }
     if (!ensureHistory(t)) return 0;
     Line *line = &t->lines[t->head];
@@ -149,9 +165,17 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
     return 1;
 }
 
+// Set by scan_rows in the start of a row that continues the one before, which has no CRLF.
+#define Wrapped ((size_t)1 << (8*sizeof(size_t)-1))
+
+static inline size_t rowStart(const size_t *offsets, size_t row) {
+    return offsets[row] & ~Wrapped;
+}
+
 // Strip CRLF but retain the CR of an empty row. Zero denotes expanded cells.
-static inline size_t encodedBytes(size_t span) {
-    return span == 2 ? 1 : span-2;
+static inline size_t encodedBytes(const size_t *offsets, size_t row) {
+    size_t span = rowStart(offsets,row+1)-rowStart(offsets,row);
+    return offsets[row+1] & Wrapped ? span : span == 2 ? 1 : span-2;
 }
 
 // The scanner already found every boundary. Copy a contiguous group once.
@@ -160,19 +184,19 @@ static void saveBatch(Terminal *t, const char *data, size_t count, const size_t 
     if (!ensureHistory(t)) return;
     size_t width = t->cols;
     for (size_t i=0; i<count; ) {
-        size_t start = offsets ? offsets[i] : i*width;
-        size_t span = offsets ? offsets[i+1]-start : width;
+        size_t start = offsets ? rowStart(offsets,i) : i*width;
+        size_t span = offsets ? rowStart(offsets,i+1)-start : width;
         struct RowPage *page = appendPage(t,span);
         if (!page) {
-            saveLine(t,t->cols,data+start,offsets ? encodedBytes(span) : span,false,EncodedText,0);
+            saveLine(t,t->cols,data+start,offsets ? encodedBytes(offsets,i) : span,false,EncodedText,0);
             i++;
             continue;
         }
         size_t end = i+1;
         size_t room = sizeof *page - page->used;
         if (offsets) {
-            while (end<count && offsets[end+1]-start<=room) end++;
-            span = offsets[end]-start;
+            while (end<count && rowStart(offsets,end+1)-start<=room) end++;
+            span = rowStart(offsets,end)-start;
         } else {
             end = count-i > room/width ? i+room/width : count;
             span = (end-i)*width;
@@ -184,8 +208,8 @@ static void saveBatch(Terminal *t, const char *data, size_t count, const size_t 
         memcpy((unsigned char *)page+base,data+start,span);
         for (size_t j=i; j<end; j++) {
             Line *line = &t->lines[t->head];
-            size_t at = base + (offsets ? offsets[j]-start : (j-i)*width);
-            size_t bytes = offsets ? encodedBytes(offsets[j+1]-offsets[j]) : width;
+            size_t at = base + (offsets ? rowStart(offsets,j)-start : (j-i)*width);
+            size_t bytes = offsets ? encodedBytes(offsets,j) : width;
             usePage(t,line,page,at,bytes);
             line->encoded = line->capacity;
             line->reverse = line->packed = line->widePacked = line->uniform = false;
@@ -459,9 +483,9 @@ void terminalResize(Terminal *t, int rows, int cols) {
 }
 
 #ifndef M4TERM_REFERENCE
-extern size_t scan_rows(const char *, size_t, size_t, size_t, size_t (*)[1025]);
+extern size_t scan_rows(const char *, size_t, size_t, size_t, bool, size_t (*)[1025]);
 
-// The last rows-1 CRLF lines replace the scrolling region. Only a
+// The last rows-1 rows replace the scrolling region. Only a
 // full-screen scroll needs the intervening rows in history.
 // Keep the 1025 offsets and their stack probe off the short-write path.
 static __attribute__((noinline)) size_t scrollBatch(Terminal *t, const char *data, size_t length, bool *wasted) {
@@ -496,17 +520,23 @@ static __attribute__((noinline)) size_t scrollBatch(Terminal *t, const char *dat
     }
     if (s->pos.col || s->at_phantom) return 0;
     size_t offsets[1025];
-    int count = (int)scan_rows(data,length,t->cols,rows,&offsets);
-    *wasted = count <= rows;
+    int count = (int)scan_rows(data,length,t->cols,rows,s->mode.autowrap,&offsets);
+    *wasted = true;
     if (!count) return 0;
-    if (count <= rows) return vterm_input_write(t->vt,data,offsets[count]);
-    // Process the first row too: the cursor may have returned over existing text.
-    vterm_input_write(t->vt,data,offsets[1]);
-    int tail = count - (rows-1);
-    vterm_input_write(t->vt,data+offsets[tail],offsets[count]-offsets[tail]);
-    if (s->scrollregion_top) return offsets[count];
-    saveBatch(t,data,tail-1,offsets+1);
-    return offsets[count];
+    // Process the first line too: the cursor may have returned over existing text.
+    int first = 1, tail = count - (rows-1);
+    while (offsets[first] & Wrapped) first++;
+    while (tail > first && (offsets[tail] & Wrapped)) tail--;
+    size_t end = rowStart(offsets,count);
+    *wasted = tail <= first;
+    if (*wasted) return vterm_input_write(t->vt,data,end);
+    vterm_input_write(t->vt,data,rowStart(offsets,first));
+    // The rows between leave right after the ones that are on the screen now.
+    struct Batch batch = {data,offsets+first,tail-first,t->scrolled+rows-1};
+    if (!s->scrollregion_top) t->batch = &batch;
+    vterm_input_write(t->vt,data+rowStart(offsets,tail),end-rowStart(offsets,tail));
+    if (t->batch) releaseBatch(t);
+    return end;
 }
 #endif
 
