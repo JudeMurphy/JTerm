@@ -109,15 +109,16 @@ static void string_fragment(VTerm *vt, const char *str, size_t len, bool final)
 }
 
 #ifndef M4TERM_REFERENCE
-// A whole CSI of digits and semicolons in one go. Returns 0 for any other, which
-// then goes one byte at a time and starts its arguments anew.
+// A whole CSI of digits and semicolons in one go, also after one leader as in CSI ? 25 l.
+// Returns 0 for any other, which then goes one byte at a time and starts anew.
 static size_t plain_csi(VTerm *vt, const char *bytes, size_t len)
 {
   long *args = vt->parser.v.csi.args;
   int argi = 0;
   long arg = CSI_ARG_MISSING;
+  size_t leader = bytes[0] >= 0x3c && bytes[0] <= 0x3f;
 
-  for(size_t i = 0; i < len; i++) {
+  for(size_t i = leader; i < len; i++) {
     unsigned char c = bytes[i];
     if(c >= 0x30 && c <= 0x39) {
       if(arg == CSI_ARG_MISSING)
@@ -132,7 +133,11 @@ static size_t plain_csi(VTerm *vt, const char *bytes, size_t len)
     else if(c >= 0x40 && c <= 0x7e) {
       args[argi++] = arg;
       vt->parser.v.csi.argi = argi;
-      vt->parser.v.csi.leaderlen = 0;
+      vt->parser.v.csi.leaderlen = leader;
+      if(leader) {
+        vt->parser.v.csi.leader[0] = bytes[0];
+        vt->parser.v.csi.leader[1] = 0;
+      }
       vt->parser.in_esc = false;
       do_csi(vt, c);
       return i + 1;
