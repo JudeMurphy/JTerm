@@ -316,15 +316,18 @@ INTERNAL int vterm_unicode_is_combining(uint32_t codepoint)
 // answer, since each one takes two binary searches.
 INTERNAL int vterm_unicode_columns(uint32_t codepoint)
 {
-  static uint8_t known[0x10000]; // Columns plus one.
+  // The first plane and the block with the emoji.
+  static uint8_t known[0x11000]; // Columns plus one.
+  uint32_t slot = codepoint - 0x1f000 < 0x1000 ? codepoint - 0xf000 : codepoint;
+  bool kept = codepoint < 0x10000 || slot != codepoint;
   // Relaxed atomics: several terminals can parse at once and all store the same answer.
-  int found = codepoint < 0x10000 ? __atomic_load_n(&known[codepoint], __ATOMIC_RELAXED) : 0;
+  int found = kept ? __atomic_load_n(&known[slot], __ATOMIC_RELAXED) : 0;
   if(found)
     return found - 1;
   int columns = vterm_unicode_is_combining(codepoint) ? 0 : vterm_unicode_width(codepoint);
   if(columns < 0)
     columns = 0;
-  if(codepoint < 0x10000)
-    __atomic_store_n(&known[codepoint], columns + 1, __ATOMIC_RELAXED);
+  if(kept)
+    __atomic_store_n(&known[slot], columns + 1, __ATOMIC_RELAXED);
   return columns;
 }

@@ -1460,6 +1460,17 @@ int vterm_screen_blank_start(const VTermScreen *screen, int row)
   return screen->cols;
 }
 
+int vterm_screen_saved_blank_start(const VTermScreen *screen, const void *row)
+{
+  uintptr_t at = (uintptr_t)row - (uintptr_t)screen->buffer, size = screen->cols * sizeof(ScreenCell);
+  size_t index = at / size;
+  // Resizing passes rows of the old buffer.
+  if(index < VTERM_TRACKED_ROWS && index < screen->rows && at % size == 0 &&
+     screen->tail[index].valid && !screen->tail[index].plain && screen->tail[index].used < screen->cols)
+    return screen->tail[index].used;
+  return screen->cols;
+}
+
 // Plain text consumers need neither the pen nor the full cell copy.
 const uint32_t *vterm_row_chars(const void *row, int col)
 {

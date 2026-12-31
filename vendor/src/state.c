@@ -402,11 +402,16 @@ static __attribute__((noinline)) int decode_text(const char *bytes, size_t len, 
 
   // Encoded control characters have no glyph. Their width of -1 would move the cursor back.
   int i, kept = 0;
+  uint32_t controls = 0;
   for(i = 0; i < npoints; i++)
-    if(codepoints[i] >= 0x20 && (codepoints[i] < 0x7f || codepoints[i] >= 0xa0))
-      codepoints[kept++] = codepoints[i];
-  if(!(npoints = kept))
-    return eaten;
+    controls |= (codepoints[i] < 0x20) | (codepoints[i] - 0x7f < 0x21);
+  if(controls) {
+    for(i = 0; i < npoints; i++)
+      if(codepoints[i] >= 0x20 && (codepoints[i] < 0x7f || codepoints[i] >= 0xa0))
+        codepoints[kept++] = codepoints[i];
+    if(!(npoints = kept))
+      return eaten;
+  }
 
   i = 0;
 

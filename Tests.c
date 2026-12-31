@@ -511,6 +511,13 @@ static void encodedControls(void) {
     const uint32_t want[] = {'a','b','c',0xe9,0};
     for (int i=0; i<5; i++) assert(terminalCell(&t,0,i).chars[0]==want[i]);
     terminalFree(&t);
+    for (int c=0x80; c<0xa0; c++) {
+        const char control[] = { '\xc2', c };
+        terminalInit(&t,2,4);
+        terminalFeed(&t,control,sizeof control);
+        assert(!terminalCell(&t,0,0).chars[0]);
+        terminalFree(&t);
+    }
 }
 
 // The second half of a character after plain text became U+FFFD.
@@ -896,8 +903,17 @@ static void sameOnEveryPath(void) {
     }
 }
 
+// Remembered widths of the first plane and the emoji block must not share a place.
+static void rememberedWidths(void) {
+    for (int round=0; round<2; round++) for (uint32_t c=0x20; c<0x21000; c++) {
+        int columns = vterm_unicode_is_combining(c) ? 0 : vterm_unicode_width(c);
+        assert(vterm_unicode_columns(c) == (columns < 0 ? 0 : columns));
+    }
+}
+
 int main(int argc, char **argv) {
     sameOnEveryPath();
+    rememberedWidths();
     erasedTail();
     emptyArgument();
     resetPen();

@@ -198,7 +198,7 @@ static void saveBatch(Terminal *t, const char *data, size_t count, const size_t 
 
 // Only compact the current libvterm layout. A different stride or a hidden
 // glyph falls back to the untouched row. The tail includes every pen byte.
-static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, size_t capacity, size_t width) {
+static size_t packRow(const unsigned char *cells, int cols, int blank, unsigned char *out, size_t capacity, size_t width) {
     size_t used = cols * width;
     // Keep the template fixed for each run, including its unused character slots.
     for (uint32_t i=0; i<cols; ) {
@@ -212,7 +212,13 @@ static size_t packRow(const unsigned char *cells, int cols, unsigned char *out, 
             memcpy(out+i*width,cell,width);
             i++;
             cell += CellBytes;
-        } while (i<cols && !memcmp(start+sizeof i,cell+sizeof i,CellBytes-sizeof i));
+        } while ((int)i<blank && !memcmp(start+sizeof i,cell+sizeof i,CellBytes-sizeof i));
+        // Every cell from here on is empty and has one pen.
+        if ((int)i>=blank && i<cols && (start>=cells+blank*CellBytes ||
+            !memcmp(start+sizeof i,cell+sizeof i,CellBytes-sizeof i))) {
+            memset(out+i*width,0,(cols-i)*width);
+            i = cols;
+        }
         memcpy(out+used,&i,sizeof i);
         memcpy(out+used+sizeof i,start+sizeof i,CellBytes-sizeof i);
         used += CellBytes;
@@ -241,11 +247,12 @@ static int push(int cols, const void *cells, size_t size, bool reverse, void *ct
     Terminal *t = ctx;
     unsigned char packed[1024];
     if (t->limit && cols>0 && cols<=512 && size==cols*CellBytes) {
-        size_t n = packRow(cells,cols,packed,sizeof packed,1);
+        int blank = vterm_screen_saved_blank_start(t->screen,cells);
+        size_t n = packRow(cells,cols,blank,packed,sizeof packed,1);
         enum RowFormat format = PackedCells;
         // Preserve the whole first code point, including wide-cell markers.
         if (!n && cols <= 240) {
-            n = packRow(cells,cols,packed,sizeof packed,sizeof(uint32_t));
+            n = packRow(cells,cols,blank,packed,sizeof packed,sizeof(uint32_t));
             format = WidePackedCells;
         }
         if (n && n<size && reserveRow(t,size)) return saveLine(t,cols,packed,n,reverse,format,cols);
