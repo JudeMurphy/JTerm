@@ -60,6 +60,25 @@ On a 164 × 48 grid, moving through saved output one line at a time took **2.16 
 
 These December 29 measurements separate parsing from offscreen grid preparation. They exclude PTY delivery, GPU presentation and display latency. In 100 paired runs over real PTYs, median time for 30 sessions receiving Git output went from 2.19 to 2.16 ms. The terminal comparisons above used earlier builds.
 
+### Rows with tabs, colors and emoji
+
+A row stays [compact](../docs/guide.md#compact-ascii-rows) across tabs and cursor moves and with up to 64 color changes, before eight. Rows with letters other than ASCII are saved in less time. Each tab received 100,000 bytes at 80 columns. The time ends when the last tab has parsed them, without drawing. Median milliseconds, before → after.
+
+| Output per tab | 1 tab | 10 tabs | 30 tabs |
+|---|---:|---:|---:|
+| Fields between tabs | 1.20 → 0.87 | 8.00 → 4.66 | 23.3 → 13.4 |
+| Lines indented with tabs | 1.22 → 0.66 | 9.25 → 4.27 | 27.7 → 13.3 |
+| Colored `ls` with tabs | 1.02 → 0.73 | 7.66 → 5.34 | 23.2 → 15.9 |
+| 256 colors | 0.90 → 0.77, tie | 5.39 → 4.43 | 15.8 → 12.5 |
+| Emoji | 0.73 → 0.67, tie | 6.69 → 5.61 | 19.9 → 16.4 |
+| Chinese text with tabs | 0.96 → 0.99, tie | 7.44 → 7.31, tie | 22.6 → 22.2, tie |
+| Several scripts mixed | 0.91 → 0.83, tie | 4.99 → 4.79, tie | 14.5 → 14.1, tie |
+| Plain words | 0.73 → 0.65, tie | 4.32 → 4.28, tie | 12.2 → 12.2, tie |
+
+These are 31 shuffled pairs of `cf24e19` and `9b15ca9` on the M3 Ultra on December 30, 2026. The terminal engine of `cf24e19` is the one of the release `1af81a5`. A second run gave the same wins and ties, except that 256 colors also won with one tab. At 200 columns and 30 tabs lines with 20 colors went from 18.3 to 14.0 ms. Output with 256 colors took 2.1% longer there. Recordings of less, Vim, top, Git, help and JSON were ties in 61 pairs. In the [parser test](../docs/guide.md#full-scrollback) UTF-8 text went from 3.01 to 2.71 ms, ahead in all 101 pairs. 4,096 saved rows with 256 colors took 8.3 MiB instead of 15.5 at 80 columns and 35 MiB as before on wide rows.
+
+Some frames became slower. Preparing an unchanged history view took 0.061 µs instead of 0.057 at 80 × 24 and 0.061 instead of 0.059 on two larger grids, 3 to 7% longer. Moving one line through history took 2 to 3% longer at 80 × 24 and 240 × 92. Short and full log lines took 1 to 5% longer, on the larger grids also empty screens, Unicode and the edit of one line. Full screen repaints took 2 to 3% longer to parse.
+
 ## Concurrent terminal output
 
 JTerm drains ready output on two serial queues. At most two readers wait for another piece. If a third tries, readers switch to immediate delivery for a millisecond. A continuing stream can wait on a worker while a new neighbor accepts keys. A slow consumer pauses only its own tab. Each reader can queue four chunks and hold one more. Idle tabs need no extra wait descriptors.

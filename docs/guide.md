@@ -52,7 +52,7 @@ lipo -archs .build/JTerm.app/Contents/MacOS/JTerm
 open .build/JTerm.app
 ```
 
-For a helper-only update, run `make agent jobs` in the checkout. The build signs each helper in a private folder under `.build`, checks the Apple Silicon and Intel slices, verifies the signature and renames the file into place. Each replacement is independent. A failure leaves that helper's prior file in place. Both helpers carry Apple's hardening entitlement `com.apple.security.hardened-process.dyld-ro`. The loader's memory is then read-only, and on macOS 27 each start takes about 5% less time. Older systems ignore the entitlement. If your commands link into `.build`, keep that directory intact during upgrades.
+For a helper-only update, run `make agent jobs` in the checkout. The build signs each helper in a private folder under `.build`, checks the Apple Silicon and Intel slices, verifies the signature and renames the file into place. Each replacement is independent. A failure leaves that helper's prior file in place. Both helpers carry Apple's hardening entitlement `com.apple.security.hardened-process.dyld-ro`. The loader's memory is then read-only, and on macOS 27 the loader needs fewer system calls at each start. Older systems ignore the entitlement. If your commands link into `.build`, keep that directory intact during upgrades.
 
 The default build uses an ad hoc signature. For the [tested signing setup](../Verification.md#reliability-and-memory), run `security find-identity -v -p codesigning`, put the 40-character fingerprint of your chosen Apple Development identity on one line in `.signing-identity`, then run `make` again. Both app bundles use this Git-ignored file. Use a single `-` to return to ad hoc signing.
 
@@ -260,7 +260,7 @@ For the x86-64 run, extract each binary with `lipo INPUT -thin x86_64 -output OU
 
 ### Compact ASCII rows
 
-JTerm keeps printable ASCII and up to eight completed style runs in the space already reserved for a row. It can copy that representation into history. For a uniform row, the renderer looks up cached glyphs directly. Operations that need separate cells expand the row backwards to avoid overwriting unread bytes. This applies to the first 128 physical rows at widths from 3 to 512 columns. Concealed characters, complex edits and extra styles use the cell path.
+JTerm keeps printable ASCII and up to 64 completed style runs in the space already reserved for a row, as far as they fit. Gaps from tabs and cursor moves stay in that form, too. It can copy that representation into history. For a uniform row, the renderer looks up cached glyphs directly. Operations that need separate cells expand the row backwards to avoid overwriting unread bytes. This applies to the first 128 physical rows at widths from 3 to 512 columns. Concealed characters, complex edits and extra styles use the cell path.
 
 The [first compact row experiment](https://github.com/JudeMurphy/JTerm/blob/c201aee/docs/guide.md#compact-ascii-rows) compared `8d04494` with `c201aee` using the earlier 11-case driver. The linked revision includes its build commands, raw workload definitions and results.
 
@@ -288,7 +288,7 @@ The table gives the median of 31 per-process means in microseconds per frame on 
 | Jump half a page | 63.480 | 2.797 | 31 |
 | Jump a full page | 62.636 | 3.516 | 31 |
 
-For 240 × 92, an unchanged history view went from 175.067 to 0.056 µs. Moving through that history one line at a time went from 175.940 to 5.521 µs. Under Rosetta, 25 pairs on the 164 × 48 grid gave 94.734 → 3.565 µs per one-line history step.
+For 240 × 92, an unchanged history view went from 175.067 to 0.056 µs. Moving through that history one line at a time went from 175.940 to 5.521 µs. Under Rosetta, 25 pairs on the 164 × 48 grid gave 94.734 → 3.565 µs per one-line history step. A later change to compact rows made both history cases [a few percent slower](../bench/results.md#rows-with-tabs-colors-and-emoji).
 
 The [driver](../Benchmarks/grid.py) checks all 39 workloads per process and uses `jterm-jobs` at 10 and 30 processes. Group times include launch and exit. Peak RSS is the median per process within each group and then across groups.
 
