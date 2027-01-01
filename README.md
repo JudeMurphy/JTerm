@@ -2,6 +2,8 @@
 
 **A fast, native terminal for your Mac, and a way for AI agents to run many jobs at once.**
 
+> **Want to install this, or an AI agent asked to?** Go to [Install](#get-the-agent-tools). One command shows what your Mac still needs and what would change, before anything is installed. It only works on macOS 11 or later. The [window for people](#get-the-mac-app) is a separate step. If it is not clear which of the two is meant, ask.
+
 A terminal is the window where you type commands to your computer. JTerm is a new one, built with Rust and Apple's Metal graphics. It also comes with `jterm-jobs`, a small tool that runs several commands side by side without opening a window.
 
 [Get the app](#get-the-mac-app) · [Get the agent tools](#get-the-agent-tools) · [All benchmarks](bench/results.md)
@@ -41,13 +43,23 @@ Like it? Drag `JTerm.app` from the `.build` folder into Applications. Then learn
 
 ## Get the agent tools
 
-One [installer](https://github.com/JudeMurphy/JUtils/blob/main/scripts/install-agent-tools.sh) sets up `jterm-jobs`, JUtils and JBash, plus the skills that teach Claude Code and Codex to use them. It also needs Python 3.9 or newer.
+One installer sets up JUtils, JBash and JTerm's job runner, plus the skills that teach Claude Code, Codex and other agents to use them. It needs a Mac with macOS 11 or later, the Xcode Command Line Tools and [rustup](https://rustup.rs/). First let it look. This only gets the source and shows what is missing and what would change.
 
 ```sh
 dir="$HOME/.local/share/jude-tools/JUtils"
-git clone https://github.com/JudeMurphy/JUtils.git "$dir"
-sh "$dir/scripts/install-agent-tools.sh"
+if [ "$(uname)" != Darwin ]; then echo 'These tools only work on macOS.'
+elif ! xcode-select -p; then echo 'First run xcode-select --install and confirm the window that opens.'
+elif if [ -d "$dir" ]; then git -C "$dir" pull --ff-only; else git clone https://github.com/JudeMurphy/JUtils.git "$dir"; fi
+then sh "$dir/scripts/install-agent-tools.sh" --plan; fi
 ```
+
+Happy with the plan? This installs it, tests it and asks before it touches the settings of your agents.
+
+```sh
+sh "$HOME/.local/share/jude-tools/JUtils/scripts/install-agent-tools.sh" --update
+```
+
+**AI agents:** show the plan to your user first. The [setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) has the rest: one project over MCP, updates and how to remove everything.
 
 ## The family
 
