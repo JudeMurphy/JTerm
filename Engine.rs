@@ -149,13 +149,25 @@ pub unsafe extern "C" fn search_mask(data: *const u8, len: usize) -> u64 {
     ascii_mask(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
+// Saved rows end at their last character. Pad a short one to fill the vectors.
+// Kept apart so that longer rows do not pay for the copy.
+#[inline(never)]
+fn short_fragment(bytes: &[u8], fragment: u32) -> bool {
+    let mut padded = [b' '; 19];
+    padded[..bytes.len()].copy_from_slice(bytes);
+    possible_fragment(&padded, fragment)
+}
+
 // Try 16 overlapping starts. An intervening SGR can split a match, so
 // accept any prefix immediately followed by ESC. Never prune Unicode.
 fn possible_fragment(bytes: &[u8], fragment: u32) -> bool {
     let [first, second, third, fourth] = fragment.to_le_bytes();
     let span = if fourth == 0 { 17 } else { 19 };
-    if bytes.len() < span || first <= b' ' || second <= b' ' {
+    if first <= b' ' || second <= b' ' {
         return true;
+    }
+    if bytes.len() < span {
+        return short_fragment(bytes, fragment);
     }
     let last = bytes.len() - span;
     let mut i = 0;

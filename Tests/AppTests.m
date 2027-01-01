@@ -332,11 +332,21 @@ static void runChecks(App *app) {
     checkGlyphs([view valueForKey:@"renderer"]);
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     assert(([parent.title isEqual:[NSString stringWithFormat:@"JTerm v%@",version]]));
+    // The first start of a new build can take longer. Wait for the shell's folder, not for a time.
+    for (int i=0; i<500 && ![parent.subtitle isEqual:@"~"]; i++) tick(.01);
     assert([parent.subtitle isEqual:@"~"]);
     [view.session send:@"printf 'M4-%s\\n' CHECK\r"];
     tick(.2);
     assert([view.history containsString:@"M4-CHECK"]);
     assert(view.session.tty.length);
+    // A question would keep the app waiting. This answers it with no.
+    [NSApp performSelector:@selector(abortModal) withObject:nil afterDelay:.5 inModes:@[NSModalPanelRunLoopMode]];
+    [view pasteString:@"printf 'PA-%s\\n' ONE\nprintf 'PA-%s\\n' TWO"];
+    [NSObject cancelPreviousPerformRequestsWithTarget:NSApp selector:@selector(abortModal) object:nil];
+    [view.session send:@"\r"];
+    for (int i=0; i<500 && ![view.history containsString:@"PA-TWO"]; i++) tick(.01);
+    assert([view.history containsString:@"PA-ONE"] && [view.history containsString:@"PA-TWO"]);
+    fprintf(stderr,"Paste with line breaks passed\n");
     [view findText:nil];
     NSSearchField *field = (NSSearchField *)view.subviews.lastObject;
     assert([field isKindOfClass:NSSearchField.class] && field.currentEditor);
@@ -600,7 +610,7 @@ static void runChecks(App *app) {
             uint64_t ab = search_mask("Ab",2);
             memset(pair,'x',len);
             pair[0]='b'; pair[len-1]='a';
-            if (len>=17) assert(!search_candidate(pair,len,'A','b',ab));
+            assert(!search_candidate(pair,len,'A','b',ab));
             for (int i=0; i<len; i++) {
                 memset(pair,'x',len);
                 pair[i]=0x80;
@@ -621,7 +631,7 @@ static void runChecks(App *app) {
         // cannot be split by SGR or affected by Unicode case folding.
         uint32_t fragment;
         memcpy(&fragment,"lib.",4);
-        for (int len=19; len<=65; len++) {
+        for (int len=4; len<=65; len++) {
             unsigned char bytes[65];
             for (int i=0; i<len; i++) {
                 memset(bytes,'x',len);

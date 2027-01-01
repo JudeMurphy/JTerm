@@ -484,14 +484,6 @@ static NSUInteger rowText(Terminal *t, int row, int lo, int hi, unichar *text, i
 - (void)pasteString:(NSString *)s {
     if (!s.length) return;
     if ([s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 8*1024*1024) { NSBeep(); return; }
-    if ([s rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
-        NSAlert *a = [NSAlert new];
-        a.messageText = @"Paste text containing line breaks?";
-        a.informativeText = @"The receiving program may run commands immediately.";
-        [a addButtonWithTitle:@"Cancel"];
-        [a addButtonWithTitle:@"Paste"];
-        if (a.runModal != NSAlertSecondButtonReturn) return;
-    }
     NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
     [controls removeCharactersInString:@"\n\r\t"];
     s = [[s componentsSeparatedByCharactersInSet:controls] componentsJoinedByString:@""];

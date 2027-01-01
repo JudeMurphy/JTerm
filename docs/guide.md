@@ -491,7 +491,7 @@ Settings also control directory inheritance, Option as Meta, audible and visual 
 
 Choose **Shell → New Remote Connection…** and enter a destination such as `user@host` or an SSH config alias. JTerm opens a new shell and runs `ssh` with that destination. For custom flags, use the shell directly.
 
-Drag files from Finder to insert shell-quoted paths. JTerm asks before pasting text containing line breaks and supports bracketed paste when the receiving program enables it. Hold **Shift** while selecting text in a program that captures the mouse.
+Drag files from Finder to insert shell-quoted paths. Text with line breaks is pasted without a question. Programs that enable bracketed paste, such as zsh, show it and wait for Return. Others, such as the Bash of macOS, run each line at once. Hold **Shift** while selecting text in a program that captures the mouse.
 
 ## Shortcuts
 
