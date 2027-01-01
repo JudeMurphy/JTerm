@@ -230,4 +230,41 @@ int main(void) { @autoreleasepool {
     compareFrame(renderer,full,&t,0,YES);
     terminalFree(&t);
     puts("Reused rows match full draws through edits, scrolling, palette changes and resize");
+
+    // A new tab finds the glyphs of the others. Two tabs that need more than fits get a larger set.
+    Terminal tabs[2];
+    for (int i=0; i<2; i++) {
+        terminalInit(&tabs[i],40,100);
+        layer.drawableSize = CGSizeMake(w*100,h*40);
+        terminalFeed(&tabs[i],"tab text",8);
+    }
+    compareFrame(renderer,full,&tabs[0],0,NO);
+    Renderer *opened = [[Renderer alloc] initWithLayer:layer error:&error];
+    opened.fontName = renderer.fontName;
+    [opened setFontSize:13 scale:1];
+    size_t missed = compareFrame(opened,full,&tabs[1],0,NO);
+    if (missed) return fprintf(stderr,"A new tab drew %zu known cells again\n",missed),1;
+    for (int i=0; i<3; i++) compareFrame(opened,full,&tabs[1],0,NO);
+    Atlas *atlas = [renderer valueForKey:@"_atlas"];
+    uint64_t version = atlas->version;
+    for (int i=0; i<2; i++) for (int c=0; c<2000; c++) {
+        unichar glyph = 0x4e00 + i*2000 + c;
+        const char *bytes = [NSString stringWithCharacters:&glyph length:1].UTF8String;
+        if (!c) terminalFeed(&tabs[i],"\033[H",3);
+        terminalFeed(&tabs[i],bytes,strlen(bytes));
+    }
+    Renderer *both[] = {renderer,opened};
+    for (int i=0; i<12; i++) {
+        if (i == 6) version = atlas->version;
+        compareFrame(both[i%2],full,&tabs[i%2],0,NO);
+    }
+    assert(atlas->version == version && atlas->texture.width <= 4096);
+    // The rows drawn before the glyphs started anew are not reused.
+    [opened resetAtlasForCells:0];
+    compareFrame(renderer,full,&tabs[0],0,NO);
+    compareFrame(opened,full,&tabs[1],0,NO);
+    [opened setFontSize:14 scale:1];
+    assert([opened valueForKey:@"_atlas"] != atlas && [renderer valueForKey:@"_atlas"] == atlas);
+    for (int i=0; i<2; i++) terminalFree(&tabs[i]);
+    puts("Tabs with one font share their glyphs");
 }}

@@ -82,17 +82,84 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     return NSMakeRange(first,end-first);
 }
 
+// Every tab with the same font and pixel size draws from one set of glyphs.
+@interface Atlas : NSObject
+@end
+@implementation Atlas {
+@public
+    id<MTLTexture> texture;
+    NSMutableDictionary<NSData *, NSNumber *> *glyphs;
+    NSFont *fonts[4];
+    int width, height, next, across, capacity;
+    uint32_t ascii[4][128];
+    SingleGlyph recent[256];
+    CGContextRef bitmap;
+    uint64_t version; // Changes when saved positions become invalid.
+    __weak Renderer *filler;
+}
+
++ (Atlas *)atlasWithFont:(NSString *)name size:(CGFloat)size device:(id<MTLDevice>)device {
+    // Released with its last tab. Only the main thread draws.
+    static NSMapTable<NSArray *, Atlas *> *shared;
+    if (!shared) shared = [NSMapTable strongToWeakObjectsMapTable];
+    NSArray *key = @[name ?: @"", @(size)];
+    Atlas *atlas = [shared objectForKey:key];
+    if (!atlas) {
+        atlas = [[Atlas alloc] initWithFont:name size:size device:device];
+        [shared setObject:atlas forKey:key];
+    }
+    return atlas;
+}
+
+- (instancetype)initWithFont:(NSString *)name size:(CGFloat)size device:(id<MTLDevice>)device {
+    if (!(self = [super init])) return nil;
+    for (int i = 0; i < 2; i++) {
+        fonts[i] = [NSFont monospacedSystemFontOfSize:size weight:i ? NSFontWeightBold : NSFontWeightRegular];
+        NSFont *custom = [NSFont fontWithName:name size:size];
+        if (custom) fonts[i] = i ? [NSFontManager.sharedFontManager convertFont:custom toHaveTrait:NSBoldFontMask] : custom;
+        fonts[i+2] = [NSFontManager.sharedFontManager convertFont:fonts[i] toHaveTrait:NSItalicFontMask];
+    }
+    width = ceil([@"M" sizeWithAttributes:@{NSFontAttributeName:fonts[0]}].width);
+    height = ceil(size * 1.38);
+    bitmap = CGBitmapContextCreate(NULL, width*2, height, 8, 0, NSColorSpace.sRGBColorSpace.CGColorSpace,
+                                   kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGContextSetShouldSmoothFonts(bitmap, false);
+    [self resetForCells:0 device:device];
+    return self;
+}
+
+- (void)dealloc {
+    if (bitmap) CGContextRelease(bitmap);
+}
+
+- (void)resetForCells:(int)count device:(id<MTLDevice>)device {
+    static uint64_t versions;
+    version = ++versions;
+    memset(ascii, 0, sizeof ascii);
+    memset(recent, 0, sizeof recent);
+    glyphs = [NSMutableDictionary dictionary];
+    next = 1;
+    int side = MAX(1024, height * 24);
+    while ((side / (width*2)) * (side / height) <= count) side += 256;
+    across = side / (width*2);
+    capacity = across * (side / height);
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:side height:side mipmapped:NO];
+    // Discrete Mac GPUs need a CPU-writable managed texture for the glyph atlas.
+    desc.storageMode = [device supportsFamily:MTLGPUFamilyApple1] ?
+        MTLStorageModeShared : MTLStorageModeManaged;
+    desc.usage = MTLTextureUsageShaderRead;
+    texture = [device newTextureWithDescriptor:desc];
+}
+@end
+
 @implementation Renderer {
     CAMetalLayer *_layer;
     id<MTLCommandQueue> _queue;
     id<MTLComputePipelineState> _pipeline;
-    id<MTLTexture> _atlas;
-    NSMutableDictionary<NSData *, NSNumber *> *_glyphs;
-    NSFont *_fonts[4];
-    int _width, _height, _next, _across, _capacity;
-    uint32_t _ascii[4][128];
-    SingleGlyph _recent[256];
-    CGContextRef _bitmap;
+    Atlas *_atlas;
+    uint64_t _atlasVersion;
+    int _width, _height;
     id<MTLBuffer> _grids[3];
     id<MTLCommandBuffer> _frames[3];
     GridCache _cache[3];
@@ -143,44 +210,19 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
 }
 
 - (void)resetAtlasForCells:(int)count {
-    memset(_cache, 0, sizeof _cache);
-    memset(_ascii, 0, sizeof _ascii);
-    memset(_recent, 0, sizeof _recent);
-    _glyphs = [NSMutableDictionary dictionary];
-    _next = 1;
-    int side = MAX(1024, _height * 24);
-    while ((side / (_width*2)) * (side / _height) <= count) side += 256;
-    _across = side / (_width*2);
-    _capacity = _across * (side / _height);
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:side height:side mipmapped:NO];
-    // Discrete Mac GPUs need a CPU-writable managed texture for the glyph atlas.
-    desc.storageMode = [_layer.device supportsFamily:MTLGPUFamilyApple1] ?
-        MTLStorageModeShared : MTLStorageModeManaged;
-    desc.usage = MTLTextureUsageShaderRead;
-    _atlas = [_layer.device newTextureWithDescriptor:desc];
+    // Two tabs that fill it in turn need room for both, up to about 32 MiB.
+    if (_atlas->filler && _atlas->filler != self && _atlas->texture.width <= 2048)
+        count = MAX(count,2*_atlas->capacity);
+    _atlas->filler = self;
+    [_atlas resetForCells:count device:_layer.device];
 }
 
 - (void)setFontSize:(CGFloat)points scale:(CGFloat)scale {
     _layer.contentsScale = scale;
-    for (int i = 0; i < 2; i++) {
-        _fonts[i] = [NSFont monospacedSystemFontOfSize:points*scale weight:i ? NSFontWeightBold : NSFontWeightRegular];
-        NSFont *custom = [NSFont fontWithName:_fontName size:points*scale];
-        if (custom) _fonts[i] = i ? [NSFontManager.sharedFontManager convertFont:custom toHaveTrait:NSBoldFontMask] : custom;
-        _fonts[i+2] = [NSFontManager.sharedFontManager convertFont:_fonts[i] toHaveTrait:NSItalicFontMask];
-    }
-    _width = ceil([@"M" sizeWithAttributes:@{NSFontAttributeName:_fonts[0]}].width);
-    _height = ceil(points * scale * 1.38);
+    _atlas = [Atlas atlasWithFont:_fontName size:points*scale device:_layer.device];
+    _width = _atlas->width;
+    _height = _atlas->height;
     _cellSize = NSMakeSize(_width/scale, _height/scale);
-    if (_bitmap) CGContextRelease(_bitmap);
-    _bitmap = CGBitmapContextCreate(NULL, _width*2, _height, 8, 0, NSColorSpace.sRGBColorSpace.CGColorSpace,
-                                    kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-    CGContextSetShouldSmoothFonts(_bitmap, false);
-    [self resetAtlasForCells:0];
-}
-
-- (void)dealloc {
-    if (_bitmap) CGContextRelease(_bitmap);
 }
 
 // Avoid allocating a dictionary key for each occurrence of a single scalar.
@@ -189,7 +231,7 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     unsigned ch = cell.chars[0];
     int font = cell.attrs.bold + 2 * cell.attrs.italic;
     if (cell.chars[1] || ch < 128) return [self atlasSlot:cell];
-    SingleGlyph *hit = &_recent[ch % 256];
+    SingleGlyph *hit = &_atlas->recent[ch % 256];
     if (hit->ch == ch && hit->font == font && hit->width == cell.width) return hit->slot;
     unsigned slot = [self atlasSlot:cell];
     *hit = (SingleGlyph){ch, slot, font, cell.width};
@@ -205,35 +247,36 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
         GlyphKey k = {.font=font, .width=cell.width};
         for (int i=0; i<VTERM_MAX_CHARS_PER_CELL && cell.chars[i]; i++) k.chars[i] = cell.chars[i];
         key = [NSData dataWithBytes:&k length:sizeof k];
-        NSNumber *hit = _glyphs[key];
+        NSNumber *hit = _atlas->glyphs[key];
         if (hit) return hit.unsignedIntValue;
     }
-    if (_next >= _capacity) return 0;
-    NSFont *face = _fonts[font];
+    if (_atlas->next >= _atlas->capacity) return 0;
+    NSFont *face = _atlas->fonts[font];
     NSAttributedString *s = [[NSAttributedString alloc] initWithString:cellString(cell)
         attributes:@{NSFontAttributeName:face, NSForegroundColorAttributeName:NSColor.whiteColor}];
     CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)s);
     CGFloat advance = CTLineGetTypographicBounds(line,NULL,NULL,NULL);
     CGFloat w = _width * cell.width;
     CGFloat baseline = round((_height - face.ascender - face.descender)/2);
-    CGContextClearRect(_bitmap, CGRectMake(0,0,_width*2,_height));
-    CGContextSetTextMatrix(_bitmap,CGAffineTransformIdentity);
-    CGContextSetTextPosition(_bitmap,MAX(0,round((w-advance)/2)),baseline);
-    CTLineDraw(line,_bitmap);
+    CGContextRef bitmap = _atlas->bitmap;
+    CGContextClearRect(bitmap, CGRectMake(0,0,_width*2,_height));
+    CGContextSetTextMatrix(bitmap,CGAffineTransformIdentity);
+    CGContextSetTextPosition(bitmap,MAX(0,round((w-advance)/2)),baseline);
+    CTLineDraw(line,bitmap);
     CFRelease(line);
-    int slot = _next++;
-    int x = (slot % _across)*_width*2, y = (slot / _across)*_height;
-    [_atlas replaceRegion:MTLRegionMake2D(x,y,_width*2,_height) mipmapLevel:0
-                withBytes:CGBitmapContextGetData(_bitmap) bytesPerRow:CGBitmapContextGetBytesPerRow(_bitmap)];
+    int slot = _atlas->next++;
+    int x = (slot % _atlas->across)*_width*2, y = (slot / _atlas->across)*_height;
+    [_atlas->texture replaceRegion:MTLRegionMake2D(x,y,_width*2,_height) mipmapLevel:0
+                withBytes:CGBitmapContextGetData(bitmap) bytesPerRow:CGBitmapContextGetBytesPerRow(bitmap)];
     // Slot zero is reserved. Cache the two 16-bit atlas coordinates used by the shader.
     uint32_t position = (uint32_t)y << 16 | (uint16_t)x;
-    if (ascii) _ascii[font][ch] = position;
-    else _glyphs[key] = @(position);
+    if (ascii) _atlas->ascii[font][ch] = position;
+    else _atlas->glyphs[key] = @(position);
     return position;
 }
 
 - (void)draw:(Terminal *)t offset:(int)offset selection:(NSRange)selection focused:(BOOL)focused {
-    if (!_width || !_height || !_atlas) return;
+    if (!_width || !_height || !_atlas->texture) return;
     CGSize size = _layer.drawableSize;
     int left = MAX(0, (size.width - _width*t->cols)/2);
     int top = MAX(0, (size.height - _height*t->rows)/2);
@@ -261,6 +304,11 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     // A cache miss on a full texture must not leave holes in this frame.
     NSRange reuse;
 retry:
+    if (_atlasVersion != _atlas->version) {
+        // Another tab can have started the glyphs anew.
+        memset(_cache, 0, sizeof _cache);
+        _atlasVersion = _atlas->version;
+    }
     if (offset > 0 && offset <= t->history && !selection.length)
         reuse = reuseHistory(t,offset,cells,&_cache[slot],source,&_cache[previous]);
     else {
@@ -306,7 +354,7 @@ retry:
         if (text) {
             Cell *line = cells + r*t->cols;
             Cell base = baseCell(t,style);
-            const uint32_t *atlas = _ascii[style.attrs.bold + 2*style.attrs.italic];
+            const uint32_t *atlas = _atlas->ascii[style.attrs.bold + 2*style.attrs.italic];
             int col;
             for (col=0; col<used; col++) {
                 uint32_t pos = text[col] <= ' ' ? UINT16_MAX : atlas[text[col]];
@@ -343,11 +391,11 @@ retry:
             if (!src.attrs.conceal && src.chars[0] && src.chars[0] != ' ' && src.chars[0] != UINT32_MAX) {
                 unsigned slot = 0;
                 if (src.chars[0] < 128 && !src.chars[1] && src.width == 1)
-                    slot = _ascii[src.attrs.bold + 2 * src.attrs.italic][src.chars[0]];
+                    slot = _atlas->ascii[src.attrs.bold + 2 * src.attrs.italic][src.chars[0]];
                 if (!slot) slot = [self glyph:src];
                 if (!slot) {
                     [self resetAtlasForCells:t->rows*t->cols];
-                    if (!_atlas) return;
+                    if (!_atlas->texture) return;
                     goto retry;
                 }
                 c->x = (uint16_t)slot;
@@ -370,7 +418,7 @@ retry:
     [enc setComputePipelineState:_pipeline];
     [enc setBuffer:grid offset:0 atIndex:0];
     [enc setBytes:&layout length:sizeof layout atIndex:1];
-    [enc setTexture:_atlas atIndex:0];
+    [enc setTexture:_atlas->texture atIndex:0];
     [enc setTexture:drawable.texture atIndex:1];
     // Whole groups, since older Intel GPUs reject partial ones. The shader skips the overhang.
     [enc dispatchThreadgroups:MTLSizeMake((drawable.texture.width+15)/16,(drawable.texture.height+15)/16,1)
