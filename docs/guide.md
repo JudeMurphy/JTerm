@@ -33,6 +33,8 @@ The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the 
 
 The first time you open the JTerm app, choose which permissions you want to review. **Continue** dismisses setup without granting anything else. **Ask Next Time** brings it back on the next launch. Reopen it from **JTerm → Permissions…**.
 
+After that, JTerm asks for Full Disk Access at every launch until it is on. **Open Settings…** takes you to the switch, **Not Now** asks again next time. macOS lets only you turn it on. Reopen JTerm afterwards.
+
 Use **Request…** for Accessibility, Screen Recording, Input Monitoring, Camera or Microphone. macOS decides whether to prompt or direct you to settings. **Settings…** opens the privacy controls for Files & Folders, Full Disk Access, Automation and, on macOS 15 or later, Local Network. Some entries appear only after a command needs access to a folder, another app or a network device.
 
 Commands run in JTerm may share its access. Full Disk Access can expose private messages and mail. Input Monitoring can expose keystrokes outside JTerm. You can use the terminal without enabling either permission. The headless tools never display this setup.

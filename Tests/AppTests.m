@@ -2,6 +2,7 @@
 #import "../App.m"
 #undef main
 #include <assert.h>
+#import <objc/runtime.h>
 #include "vterm_internal.h"
 
 static void tick(double seconds) {
@@ -279,12 +280,25 @@ static void checkSnap(TerminalView *view, NSUInteger column) {
     }
 }
 
+static void setDiskAccess(BOOL allowed) {
+    method_setImplementation(class_getInstanceMethod(App.class, @selector(hasFullDiskAccess)),
+        imp_implementationWithBlock(^BOOL(id app) { return allowed; }));
+}
+
 static void checkPermissionSetup(App *app) {
+    setDiskAccess(YES);
     [Prefs removeObjectForKey:@"ReviewedPermissions"];
     NSAlert *alert = [app permissionAlertForLaunch:YES];
     assert(alert);
     finishPermissionSetup(NSAlertFirstButtonReturn);
     assert(![app permissionAlertForLaunch:YES]);
+    setDiskAccess(NO);
+    for (int launch = 0; launch < 2; ++launch) {
+        NSAlert *disk = [app permissionAlertForLaunch:YES];
+        assert([disk.messageText containsString:@"Full Disk Access"] && disk.buttons.count == 2);
+        assert([disk.buttons[0].identifier isEqual:@"Privacy_AllFiles"]);
+    }
+    setDiskAccess(YES);
     assert([app permissionAlertForLaunch:NO]);
     finishPermissionSetup(NSAlertSecondButtonReturn);
     assert([app permissionAlertForLaunch:YES]);

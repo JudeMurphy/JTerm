@@ -967,8 +967,28 @@ static NSMenu *submenu(NSString *title) {
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:base]];
 }
 
+- (BOOL)hasFullDiskAccess {
+    // macOS has no call that asks. Everyone may read this file, but only with Full Disk Access.
+    int fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY|O_CLOEXEC);
+    if (fd < 0) return errno != EPERM && errno != EACCES;
+    close(fd);
+    return YES;
+}
+
+- (NSAlert *)diskAccessAlert {
+    if ([self hasFullDiskAccess]) return nil;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Allow Full Disk Access for JTerm?";
+    alert.informativeText = @"Turn on JTerm in System Settings → Privacy & Security → Full Disk Access, then reopen JTerm. "
+        @"Commands you run can then read private data, including Mail and Messages. "
+        @"JTerm asks at every launch until access is on.";
+    [alert addButtonWithTitle:@"Open Settings…"].identifier = @"Privacy_AllFiles";
+    [alert addButtonWithTitle:@"Not Now"];
+    return alert;
+}
+
 - (NSAlert *)permissionAlertForLaunch:(BOOL)launch {
-    if (launch && [Prefs boolForKey:@"ReviewedPermissions"]) return nil;
+    if (launch && [Prefs boolForKey:@"ReviewedPermissions"]) return [self diskAccessAlert];
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Which permissions should JTerm have?";
     alert.informativeText = @"All access is optional and may extend to commands you run. "
@@ -1026,8 +1046,10 @@ static void finishPermissionSetup(NSModalResponse response) {
     NSWindow *window = self.active.window ?: _windows.anyObject;
     if (!window || window.attachedSheet) return;
     NSAlert *alert = [self permissionAlertForLaunch:sender == nil];
+    NSButton *first = alert.buttons.firstObject;
     [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-        finishPermissionSetup(response);
+        if (!first.identifier) finishPermissionSetup(response);
+        else if (response == NSAlertFirstButtonReturn) [self openPrivacy:first];
     }];
 }
 

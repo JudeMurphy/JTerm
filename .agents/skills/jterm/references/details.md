@@ -2,7 +2,7 @@
 
 Read the part you need. The short version is [SKILL.md](../SKILL.md).
 
-The app shows optional permission choices on its first launch and under **JTerm → Permissions…**. Leave them to the person. Headless jobs never show them.
+The app shows optional permission choices on its first launch and under **JTerm → Permissions…**. It asks for Full Disk Access at every launch until that is on. Leave them to the person. Headless jobs never show them.
 
 Use `make agent jobs` for a helper-only build. Each verified replacement takes effect on the next launch. Keep active sessions running and avoid `make clean` when installed links point into `.build`.
 
