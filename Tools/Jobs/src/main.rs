@@ -38,6 +38,7 @@ static FIND: extern "C" fn() = {
 };
 
 const FRAME: usize = 64 * 1024;
+const CHUNK: usize = 16 * 1024;
 const STREAMS: [&str; 2] = ["stdout", "stderr"];
 const USAGE: &str = "usage: jterm-jobs [--jobs 1..100] [--logs /absolute/dir [--preview BYTES]] [--no-jcore | --jcore /absolute/libjcore.dylib]";
 
@@ -71,18 +72,168 @@ enum Work {
     Read(Value),
 }
 
-// Serialize text directly from the read buffer. Preserve arbitrary bytes when
-// a chunk splits a code point or contains non-UTF-8 data.
-#[derive(Serialize)]
-struct Output<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    base64: Option<String>,
-    event: &'static str,
-    id: u32,
-    offset: u64,
-    stream: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<&'a str>,
+fn binary(input: &[u8], dest: &mut [u8]) {
+    #[cfg(target_arch = "aarch64")]
+    let (input, dest) = {
+        use std::arch::aarch64::*;
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (blocks, tail) = input.as_chunks::<48>();
+        let (encoded, rest) = dest.split_at_mut(blocks.len() * 64);
+        // SAFETY: NEON is standard on Apple Silicon. Each 48-byte input block
+        // yields 16 triples and exactly 64 bytes in the matching output block.
+        unsafe {
+            let table = vld1q_u8_x4(TABLE.as_ptr());
+            let mask = vdupq_n_u8(63);
+            for (src, dst) in blocks.iter().zip(encoded.chunks_exact_mut(64)) {
+                let uint8x16x3_t(a, b, c) = vld3q_u8(src.as_ptr());
+                let indices = uint8x16x4_t(
+                    vqtbl4q_u8(table, vshrq_n_u8::<2>(a)),
+                    vqtbl4q_u8(
+                        table,
+                        vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(b), a), mask),
+                    ),
+                    vqtbl4q_u8(
+                        table,
+                        vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c), b), mask),
+                    ),
+                    vqtbl4q_u8(table, vandq_u8(c, mask)),
+                );
+                vst4q_u8(dst.as_mut_ptr(), indices);
+            }
+        }
+        (tail, rest)
+    };
+    STANDARD.encode_slice(input, dest).unwrap();
+}
+
+#[test]
+fn binary_matches_standard_at_all_block_boundaries() {
+    let input: Vec<_> = (0..=CHUNK).map(|i| (i * 73 + i / 11) as u8).collect();
+    for n in (0..512).chain(CHUNK - 48..=CHUNK) {
+        let part = &input[1..=n];
+        let mut dest = vec![0; n.div_ceil(3) * 4];
+        binary(part, &mut dest);
+        assert_eq!(dest, STANDARD.encode(part).as_bytes());
+    }
+}
+
+// Only the payload is variable text. Stream names are fixed protocol constants.
+fn output(frame: &mut Vec<u8>, id: u32, offset: u64, stream: usize, part: &[u8]) -> io::Result<()> {
+    frame.clear();
+    let text = simdutf8::compat::from_utf8(part).ok();
+    if text.is_none() {
+        frame.extend_from_slice(br#"{"base64":""#);
+        let start = frame.len();
+        frame.resize(start + part.len().div_ceil(3) * 4, 0);
+        // Standard base64 contains no JSON escapes.
+        binary(part, &mut frame[start..]);
+        frame.extend_from_slice(br#"","#);
+    } else {
+        frame.push(b'{');
+    }
+    write!(
+        frame,
+        r#""event":"output","id":{id},"offset":{offset},"stream":"{}""#,
+        STREAMS[stream]
+    )?;
+    if let Some(text) = text {
+        frame.extend_from_slice(br#","text":"#);
+        quoted(frame, text)?;
+    }
+    frame.push(b'}');
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn escape_mask(block: &[u8]) -> u64 {
+    use std::arch::aarch64::*;
+    assert!(block.len() >= 16);
+    // SAFETY: Each block has 16 bytes. NEON is standard on Apple Silicon.
+    let mask = unsafe {
+        let v = vld1q_u8(block.as_ptr());
+        let special = vorrq_u8(
+            vceqq_u8(v, vdupq_n_u8(b'"')),
+            vceqq_u8(v, vdupq_n_u8(b'\\')),
+        );
+        let hits = vorrq_u8(special, vcltq_u8(v, vdupq_n_u8(32)));
+        // Narrow each pair of bytes to a pair of nibbles.
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
+            hits,
+        ))))
+    };
+    mask & 0x1111_1111_1111_1111
+}
+
+fn quoted(frame: &mut Vec<u8>, text: &str) -> io::Result<()> {
+    #[cfg(target_arch = "aarch64")]
+    if text.len() >= 64 {
+        use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
+        frame.push(b'"');
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        for i in (0..bytes.len()).step_by(16) {
+            // Overlap the final block and ignore escapes already emitted.
+            let base = i.min(bytes.len() - 16);
+            let mut mask = escape_mask(&bytes[base..]);
+            while mask != 0 {
+                let at = base + mask.trailing_zeros() as usize / 4;
+                mask &= mask - 1;
+                if at < start {
+                    continue;
+                }
+                if at != start {
+                    // A fixed-width copy avoids a memmove call for each short run
+                    // in JSON and colored output. The unused suffix is never emitted.
+                    if at - start < 16 && start <= bytes.len() - 16 {
+                        let end = frame.len() + (at - start);
+                        frame.extend_from_slice(&bytes[start..start + 16]);
+                        frame.truncate(end);
+                    } else {
+                        frame.extend_from_slice(&bytes[start..at]);
+                    }
+                }
+                let escape = match bytes[at] {
+                    b'"' => CharEscape::Quote,
+                    b'\\' => CharEscape::ReverseSolidus,
+                    b'\n' => CharEscape::LineFeed,
+                    b'\t' => CharEscape::Tab,
+                    b'\r' => CharEscape::CarriageReturn,
+                    8 => CharEscape::Backspace,
+                    12 => CharEscape::FormFeed,
+                    b => CharEscape::AsciiControl(b),
+                };
+                CompactFormatter.write_char_escape(frame, escape)?;
+                start = at + 1;
+            }
+        }
+        frame.extend_from_slice(&bytes[start..]);
+        frame.push(b'"');
+        return Ok(());
+    }
+    Ok(serde_json::to_writer(frame, text)?)
+}
+
+#[test]
+fn output_matches_json_for_every_tail_and_escape() {
+    let mut frame = Vec::new();
+    let mut data = vec![b'x'; 48];
+    for byte in (0..=127).chain("東京🧱".bytes()).chain([0xff]) {
+        data.push(byte);
+        for pad in 0..16 {
+            let part = &data[pad..];
+            output(&mut frame, u32::MAX, u64::MAX, 1, part).unwrap();
+            let mut expected =
+                json!({"event":"output","id":u32::MAX,"offset":u64::MAX,"stream":"stderr"});
+            if let Ok(text) = std::str::from_utf8(part) {
+                expected["text"] = json!(text);
+            } else {
+                expected["base64"] = json!(STANDARD.encode(part));
+            }
+            assert_eq!(frame, serde_json::to_vec(&expected).unwrap());
+        }
+    }
 }
 
 struct Job {
@@ -186,21 +337,9 @@ impl Job {
         let offset = self.bytes[stream];
         self.bytes[stream] += n as u64;
         let send = n.min(limit.saturating_sub(offset) as usize);
-        if send > 0 {
-            let part = &chunk[..send];
-            let text = std::str::from_utf8(part).ok();
-            frame.clear();
-            serde_json::to_writer(
-                &mut *frame,
-                &Output {
-                    base64: text.is_none().then(|| STANDARD.encode(part)),
-                    event: "output",
-                    id,
-                    offset,
-                    stream: STREAMS[stream],
-                    text,
-                },
-            )?;
+        // Amortize kqueue and pipe reads without increasing the size of an event.
+        for (i, part) in chunk[..send].chunks(CHUNK).enumerate() {
+            output(frame, id, offset + (i * CHUNK) as u64, stream, part)?;
             write_frame(frame)?;
         }
         Ok(())
@@ -265,7 +404,14 @@ fn write_all(mut pending: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn reject(id: Option<u32>, error: impl ToString) -> io::Result<()> {
+fn flush_queued(queued: &mut Vec<u8>) -> io::Result<()> {
+    write_all(queued)?;
+    queued.clear();
+    Ok(())
+}
+
+fn reject(queued: &mut Vec<u8>, id: Option<u32>, error: impl ToString) -> io::Result<()> {
+    flush_queued(queued)?;
     emit(json!({"event":"error","id":id,"error":error.to_string()}))
 }
 
@@ -364,6 +510,12 @@ impl Config {
     }
 }
 
+#[derive(Serialize)]
+struct ReadRequest<T> {
+    id: u32,
+    reads: T,
+}
+
 // Serialize borrowed results directly. A grouped reply needs only its own ID and row.
 #[derive(Serialize)]
 #[serde(tag = "event", rename = "done")]
@@ -379,6 +531,277 @@ struct ReadRow<'a> {
     results: &'a [Value],
 }
 
+// Keep diagnostics and extensions on serde without encoding earlier rows twice.
+fn plain_row(row: &Value) -> Option<(&'static str, &str, u64)> {
+    let obj = row.as_object().filter(|obj| obj.len() == 2)?;
+    let status = obj.get("status")?.as_u64()?;
+    let (key, text) = match obj.get("out") {
+        Some(value) => ("out", value.as_str()?),
+        None => ("out_hex", obj.get("out_hex")?.as_str()?),
+    };
+    Some((key, text, status))
+}
+
+enum ReadReply {
+    #[cfg(target_arch = "aarch64")]
+    Frame(Vec<u8>),
+    Parsed(Value),
+}
+
+fn decode_reply(_id: u32, _reads: &Value, bytes: &[u8]) -> serde_json::Result<ReadReply> {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(rows) = _reads.as_array()
+        && let Some(frame) = success_frame(_id, bytes, rows.len())
+    {
+        return Ok(ReadReply::Frame(frame));
+    }
+    serde_json::from_slice(bytes).map(ReadReply::Parsed)
+}
+
+// Only forward an exact, canonical success envelope. Validate the string
+// before embedding it in JSONL. Leave extensions and noncanonical escapes to serde.
+#[cfg(target_arch = "aarch64")]
+fn string_end(text: &[u8]) -> Option<usize> {
+    // A closing quote plus the row suffix may leave fewer than 16 bytes.
+    if text.len() < 16 {
+        return text.starts_with(b"\"").then_some(0);
+    }
+    let mut checked = 0;
+    for i in (0..text.len()).step_by(16) {
+        let base = i.min(text.len() - 16);
+        let mut mask = escape_mask(&text[base..]);
+        while mask != 0 {
+            let at = base + mask.trailing_zeros() as usize / 4;
+            mask &= mask - 1;
+            if at < checked {
+                continue;
+            }
+            if text[at] == b'"' {
+                return Some(at);
+            }
+            if text[at] != b'\\' {
+                return None;
+            }
+            checked = match text.get(at + 1)? {
+                b'"' | b'\\' | b'n' | b'r' | b't' | b'b' | b'f' => at + 2,
+                // ANSI color sequences start with a JSON-escaped ESC.
+                b'u' if text[at + 1..].starts_with(b"u001b") => at + 6,
+                _ => return None,
+            };
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "aarch64")]
+fn success_rows(
+    id: u32,
+    bytes: &[u8],
+    rows: usize,
+    mut visit: impl FnMut(usize, &[u8]) -> Option<()>,
+) -> Option<()> {
+    simdutf8::basic::from_utf8(bytes).ok()?;
+    let mut rest = bytes
+        .strip_prefix(br#"{"id":"#)?
+        .strip_prefix(id.to_string().as_bytes())?
+        .strip_prefix(br#","results":["#)?;
+    for i in 0..rows {
+        if i != 0 {
+            rest = rest.strip_prefix(b",")?;
+        }
+        let start = rest;
+        let text = rest
+            .strip_prefix(br#"{"out":""#)
+            .or_else(|| rest.strip_prefix(br#"{"out_hex":""#))?;
+        rest = text[string_end(text)?..].strip_prefix(br#"","status":0}"#)?;
+        visit(i, &start[..start.len() - rest.len()])?;
+    }
+    if rows == 0 || rest != b"]}" {
+        return None;
+    }
+    Some(())
+}
+
+#[cfg(target_arch = "aarch64")]
+fn batch_frame(bytes: &[u8], ids: &[u32]) -> Option<Vec<u8>> {
+    // Keep all frames private until even the last row has validated.
+    let mut frame = Vec::with_capacity(bytes.len() + 96 * ids.len());
+    success_rows(0, bytes, ids.len(), |i, row| {
+        let id = ids[i];
+        if i != 0 {
+            frame.push(b'\n');
+        }
+        write!(
+            frame,
+            r#"{{"event":"done","id":{id},"ok":true,"reply":{{"id":{id},"results":["#
+        )
+        .ok()?;
+        frame.extend_from_slice(row);
+        frame.extend_from_slice(b"]}}");
+        Some(())
+    })?;
+    Some(frame)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn success_frame(id: u32, bytes: &[u8], rows: usize) -> Option<Vec<u8>> {
+    success_rows(id, bytes, rows, |_, _| Some(()))?;
+    let mut frame = Vec::with_capacity(bytes.len() + 64);
+    write!(frame, r#"{{"event":"done","id":{id},"ok":true,"reply":"#).ok()?;
+    frame.extend_from_slice(bytes);
+    frame.push(b'}');
+    Some(frame)
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn single_reply_requires_a_complete_canonical_string() {
+    for n in 512..545 {
+        let text = "x".repeat(n) + "\n\\\"東京\t\r";
+        for key in ["out", "out_hex"] {
+            let reply = json!({"id":17,"results":[{(key):text,"status":0}]});
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            let expected = json!({"event":"done","id":17,"ok":true,"reply":reply});
+            assert_eq!(
+                success_frame(17, &bytes, 1).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+            assert!(success_frame(1, &bytes, 1).is_none());
+            for bad in [b'\n', b'\r', 0, b'"', b'\\', 255] {
+                let mut broken = bytes.clone();
+                broken[n] = bad;
+                assert!(success_frame(17, &broken, 1).is_none());
+            }
+        }
+    }
+    for tail in ["\\", "\\u0000", "\\/", "\\z", "\",\"other\":\""] {
+        let s = format!(
+            r#"{{"id":1,"results":[{{"out":"{}{tail}","status":0}}]}}"#,
+            "x".repeat(512)
+        );
+        assert!(success_frame(1, s.as_bytes(), 1).is_none());
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn multi_reply_requires_exact_rows_and_status() {
+    for n in 0..48 {
+        let a = "a".repeat(n) + "\\\"\t\r\n東京";
+        let b = "x".repeat(512) + "\x1b[31merror\x1b[0m";
+        let reply = json!({"id":14,"results":[{"out":a,"status":0},{"out_hex":b,"status":0}]});
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        let wrapped = json!({"event":"done","id":14,"ok":true,"reply":reply});
+        assert_eq!(
+            success_frame(14, &bytes, 2).unwrap(),
+            serde_json::to_vec(&wrapped).unwrap()
+        );
+        for count in [0, 1, 3] {
+            assert!(success_frame(14, &bytes, count).is_none());
+        }
+        for i in 0..bytes.len() {
+            let mut broken = bytes.clone();
+            broken[i] = b'\n';
+            assert!(success_frame(14, &broken, 2).is_none());
+        }
+        for i in 0..2 {
+            let mut bad = reply.clone();
+            bad["results"][i]["status"] = json!(1);
+            assert!(success_frame(14, &serde_json::to_vec(&bad).unwrap(), 2).is_none());
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn batch_preserves_ids_and_rejects_late_errors() {
+    let ids = [9, u32::MAX, 0];
+    let mut rows =
+        json!([{"out":"x\n","status":0},{"out_hex":"00","status":0},{"out":"\"\\東京","status":0}]);
+    let bytes = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
+    let frame = batch_frame(&bytes, &ids).unwrap();
+    let expected = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            json!({"id":id,"event":"done","ok":true,"reply":{"id":id,"results":[rows[i]]}})
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(frame, expected.as_bytes());
+    rows[2]["out"] = json!("");
+    let empty = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
+    assert!(batch_frame(&empty, &ids).is_some());
+    rows[2]["status"] = json!(1);
+    let bad = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
+    assert!(batch_frame(&bad, &ids).is_none());
+}
+
+fn read_frame(id: u32, ok: bool, rows: &[Value]) -> Option<Vec<u8>> {
+    let (_, first, _) = plain_row(rows.first()?)?;
+    if first.len() < 512 {
+        return None;
+    }
+    let mut frame = Vec::with_capacity(first.len() + 128);
+    write!(
+        frame,
+        r#"{{"event":"done","id":{id},"ok":{ok},"reply":{{"id":{id},"results":["#
+    )
+    .ok()?;
+    for (index, row) in rows.iter().enumerate() {
+        if index != 0 {
+            frame.push(b',');
+        }
+        if let Some((key, text, status)) = plain_row(row) {
+            write!(frame, r#"{{"{key}":"#).ok()?;
+            quoted(&mut frame, text).ok()?;
+            write!(frame, r#","status":{status}}}"#).ok()?;
+        } else {
+            serde_json::to_writer(&mut frame, row).ok()?;
+        }
+    }
+    frame.extend_from_slice(b"]}}");
+    Some(frame)
+}
+
+#[test]
+fn read_frames_preserve_escapes_status_and_extensions() {
+    let mut rows = vec![
+        json!({"status":0,"out":"\\\"\r\n\0東京".repeat(256)}),
+        json!({"status":1,"out_hex":"ff00"}),
+    ];
+    for len in [1, 2] {
+        let id = u32::MAX;
+        let results = &rows[..len];
+        let ok = len == 1;
+        let expected = ReadDone {
+            id,
+            ok,
+            reply: ReadRow { id, results },
+        };
+        assert_eq!(
+            read_frame(id, ok, results).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
+    rows[1]["extra"] = json!(true);
+    rows.push(json!({"error":"failed"}));
+    let expected = ReadDone {
+        id: 1,
+        ok: false,
+        reply: ReadRow {
+            id: 1,
+            results: &rows,
+        },
+    };
+    assert_eq!(
+        read_frame(1, false, &rows).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    assert!(read_frame(1, false, &[]).is_none());
+}
+
 struct Runner {
     config: Config,
     queue: Queue,
@@ -389,21 +812,22 @@ struct Runner {
 }
 
 impl Runner {
-    fn request(&mut self, frame: &[u8]) -> io::Result<()> {
+    fn request(&mut self, frame: &[u8], queued: &mut Vec<u8>) -> io::Result<()> {
         // Serde's internally tagged enum also accepts positional arrays.
         // Only an explicit JSON object may authorize a run or cancellation.
         if frame.trim_ascii_start().first() != Some(&b'{') {
-            return reject(None, "expected a JSON object");
+            return reject(queued, None, "expected a JSON object");
         }
         let request = match serde_json::from_slice(frame) {
             Ok(v) => v,
-            Err(err) => return reject(None, err),
+            Err(err) => return reject(queued, None, err),
         };
         let task = match request {
             Request::Cancel { id } => {
+                flush_queued(queued)?;
                 if let Some(job) = self.running.get_mut(&id) {
                     if let Err(e) = job.cancel() {
-                        return reject(Some(id), e);
+                        return reject(queued, Some(id), e);
                     }
                     return Ok(());
                 }
@@ -411,7 +835,7 @@ impl Runner {
                     self.waiting.remove(i);
                     return self.stop(id, "canceled before start");
                 }
-                return reject(Some(id), "no pending or running job");
+                return reject(queued, Some(id), "no pending or running job");
             }
             Request::Run { id, argv, after } => {
                 if argv.is_empty()
@@ -420,6 +844,7 @@ impl Runner {
                     || argv.iter().any(|a| a.contains('\0'))
                 {
                     return reject(
+                        queued,
                         Some(id),
                         "expected an absolute executable and up to 1024 UTF-8 argv words without NUL",
                     );
@@ -432,7 +857,7 @@ impl Runner {
             }
             Request::Read { id, reads, after } => {
                 if self.config.core.is_none() {
-                    return reject(Some(id), "JCore disabled");
+                    return reject(queued, Some(id), "JCore disabled");
                 }
                 Task {
                     id,
@@ -443,20 +868,21 @@ impl Runner {
         };
         let id = task.id;
         if id == 0 || self.outcomes.contains_key(&id) {
-            return reject(Some(id), "expected a new positive id");
+            return reject(queued, Some(id), "expected a new positive id");
         }
         if self.outcomes.len() == 65536 || self.waiting.len() >= 1024 {
-            return reject(Some(id), "job limit exceeded");
+            return reject(queued, Some(id), "job limit exceeded");
         }
         if task.after.len() > 100 || task.after.iter().any(|d| !self.outcomes.contains_key(d)) {
             return reject(
+                queued,
                 Some(id),
                 "after expects at most 100 previously accepted IDs",
             );
         }
         self.outcomes.insert(id, None);
         self.waiting.push_back(task);
-        emit(json!({"event":"queued","id":id}))
+        writeln!(queued, r#"{{"event":"queued","id":{id}}}"#)
     }
 
     fn stop(&mut self, id: u32, error: impl ToString) -> io::Result<()> {
@@ -464,16 +890,29 @@ impl Runner {
         emit(json!({"event":"done","id":id,"ok":false,"status":null,"error":error.to_string()}))
     }
 
-    fn read_done(&mut self, id: u32, results: &[Value], reply: impl Serialize) -> io::Result<()> {
+    fn read_done(&mut self, id: u32, results: &[Value], reply: Option<&Value>) -> io::Result<()> {
         let ok = !results.is_empty() && results.iter().all(|row| row["status"] == 0);
         self.outcomes.insert(id, Some(ok));
-        emit(ReadDone { id, ok, reply })
+        if reply.is_none_or(|v| v.as_object().is_some_and(|o| o.len() == 2) && v["id"] == id)
+            && let Some(mut frame) = read_frame(id, ok, results)
+        {
+            return write_frame(&mut frame);
+        }
+        match reply {
+            Some(reply) => emit(ReadDone { id, ok, reply }),
+            None => emit(ReadDone {
+                id,
+                ok,
+                reply: ReadRow { id, results },
+            }),
+        }
     }
 
     // Work is already queued. Never pull a read across a program or dependency.
     fn batch_reads(&mut self, at: usize) -> io::Result<bool> {
         let mut commands = Vec::new();
-        for task in self.waiting.range(at..).take(4) {
+        let mut ids = [0; 4];
+        for task in self.waiting.range(at..).take(ids.len()) {
             let Work::Read(reads) = &task.work else { break };
             let Some([cmd]) = reads.as_array().map(Vec::as_slice) else {
                 break;
@@ -491,17 +930,37 @@ impl Runner {
             {
                 break;
             }
+            ids[commands.len()] = task.id;
             commands.push(cmd);
         }
         if commands.len() < 2 {
             return Ok(false);
         }
-        let request = json!({"id":0,"reads":commands});
-        if serde_json::to_vec(&request)?.len() > 65536 {
+        let request = serde_json::to_vec(&ReadRequest {
+            id: 0,
+            reads: &commands,
+        })?;
+        if request.len() > FRAME {
             return Ok(false);
         }
-        let Ok(reply) = self.config.core.as_mut().unwrap().read(&request) else {
-            return Ok(false);
+        let reply = match self.config.core.as_mut().unwrap().decode(request, |bytes| {
+            #[cfg(target_arch = "aarch64")]
+            if let Some(frame) = batch_frame(bytes, &ids[..commands.len()]) {
+                return Ok(ReadReply::Frame(frame));
+            }
+            serde_json::from_slice(bytes).map(ReadReply::Parsed)
+        }) {
+            #[cfg(target_arch = "aarch64")]
+            Ok(ReadReply::Frame(mut frame)) => {
+                for _ in 0..commands.len() {
+                    let id = self.waiting.remove(at).unwrap().id;
+                    self.outcomes.insert(id, Some(true));
+                }
+                write_frame(&mut frame)?;
+                return Ok(true);
+            }
+            Ok(ReadReply::Parsed(reply)) => reply,
+            Err(_) => return Ok(false),
         };
         let Some(rows) = reply["results"]
             .as_array()
@@ -512,7 +971,7 @@ impl Runner {
         for row in rows {
             let id = self.waiting.remove(at).unwrap().id;
             let results = std::slice::from_ref(row);
-            self.read_done(id, results, ReadRow { id, results })?;
+            self.read_done(id, results, None)?;
         }
         Ok(true)
     }
@@ -563,19 +1022,21 @@ impl Runner {
                 let Task { id, work, .. } = self.waiting.remove(next).unwrap();
                 match work {
                     Work::Read(reads) => {
-                        match self
-                            .config
-                            .core
-                            .as_mut()
-                            .unwrap()
-                            .read(&json!({"id":id,"reads":reads}))
-                        {
-                            Ok(reply) => {
+                        match self.config.core.as_mut().unwrap().decode(
+                            serde_json::to_vec(&ReadRequest { id, reads: &reads })?,
+                            |bytes| decode_reply(id, &reads, bytes),
+                        ) {
+                            #[cfg(target_arch = "aarch64")]
+                            Ok(ReadReply::Frame(mut frame)) => {
+                                self.outcomes.insert(id, Some(true));
+                                write_frame(&mut frame)?;
+                            }
+                            Ok(ReadReply::Parsed(reply)) => {
                                 let results = reply["results"]
                                     .as_array()
                                     .map(Vec::as_slice)
                                     .unwrap_or_default();
-                                self.read_done(id, results, &reply)?;
+                                self.read_done(id, results, Some(&reply))?;
                             }
                             Err(e) => self.stop(id, e)?,
                         }
@@ -624,8 +1085,9 @@ impl Runner {
         emit(
             json!({"event":"ready","jobs":self.config.capacity,"logs":self.config.logs,"jcore":self.config.core.is_some()}),
         )?;
-        let mut input = [0; 16384];
+        let mut input = [0; 4 * CHUNK];
         let mut line = Vec::new();
+        let mut queued = Vec::new();
         let mut frame = Vec::new();
         let mut eof = false;
         let mut oversized = false;
@@ -635,7 +1097,7 @@ impl Runner {
                 Event::Input => {
                     // SAFETY: fd 0 is only consumed here. No line reader can
                     // block cancellation or a child on a partial request.
-                    let n = unsafe { libc::read(0, input.as_mut_ptr().cast(), input.len()) };
+                    let n = unsafe { libc::read(0, input.as_mut_ptr().cast(), CHUNK) };
                     if n < 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -643,7 +1105,7 @@ impl Runner {
                         eof = true;
                         self.queue.stop_input()?;
                         if !line.is_empty() || oversized {
-                            reject(None, "incomplete request")?;
+                            reject(&mut queued, None, "incomplete request")?;
                         }
                     }
                     for part in input[..n as usize].split_inclusive(|b| *b == b'\n') {
@@ -655,14 +1117,16 @@ impl Runner {
                         }
                         if part.ends_with(b"\n") {
                             if oversized {
-                                reject(None, "request exceeds 64 KiB")?;
+                                reject(&mut queued, None, "request exceeds 64 KiB")?;
                             } else {
-                                self.request(&line)?;
+                                self.request(&line, &mut queued)?;
                             }
                             line.clear();
                             oversized = false;
                         }
                     }
+                    // Never wait for more input or start a job with acknowledgments pending.
+                    flush_queued(&mut queued)?;
                 }
                 Event::Data(id, stream) => {
                     let job = self.running.get_mut(&id).unwrap();
@@ -706,6 +1170,12 @@ fn serve() -> io::Result<()> {
 
 fn main() -> ExitCode {
     let mut words: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(words.as_slice(), [flag] if flag == "--version") {
+        return match writeln!(io::stdout(), "jterm-jobs {}", env!("CARGO_PKG_VERSION")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(2),
+        };
+    }
     if let [flag, _, mode, ..] = words.as_slice()
         && flag == "--jobs"
         && (mode == "run" || mode == "sh")
@@ -727,5 +1197,26 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "jterm-jobs: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn short_replies_take_only_the_validated_path() {
+    let reads = json!([["head", "file"]]);
+    for text in ["", "a", "東京", "file\n", "\x1b[31m", "\\\""] {
+        let reply = json!({"id":1,"results":[{"out":text,"status":0}]});
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        let ReadReply::Frame(frame) = decode_reply(1, &reads, &bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            frame,
+            serde_json::to_vec(&json!({"event":"done","id":1,"ok":true,"reply":reply})).unwrap()
+        );
+        assert!(matches!(
+            decode_reply(2, &reads, &bytes),
+            Ok(ReadReply::Parsed(_))
+        ));
     }
 }

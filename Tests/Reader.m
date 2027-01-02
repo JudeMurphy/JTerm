@@ -118,6 +118,19 @@ static void repeatedBoundary(void) {
     }
 }
 
+// A prompt or key echo can return immediately. The next event delivers any remaining bytes and EOF.
+static void briefReply(void) {
+    char bytes[BatchSize];
+    ReadState state = {.continuation = YES};
+    BOOL eof = NO;
+    script = "s.";
+    assert(readPTY(-1,bytes,DrainBrief,&state,&eof) == 5 && !eof);
+    assert(!state.continuation && !emptyReads);
+    script = "s0";
+    assert(readPTY(-1,bytes,DrainBrief,&state,&eof) == 5 && !eof);
+    assert(readPTY(-1,bytes,DrainBrief,&state,&eof) == 0 && eof);
+}
+
 static void availableThenEOF(void) {
     char bytes[BatchSize];
     ReadState state = {0};
@@ -133,6 +146,7 @@ static void availableThenEOF(void) {
 
 int main(void) {
     alarm(10);
+    briefReply();
     availableThenEOF();
     repeatedBoundary();
     script = "!K";
@@ -162,5 +176,5 @@ int main(void) {
     run("K.K.K.K",4,1024,1);   // Repeated 1 KiB replies pay for only one empty wait.
     run("K.K.KK.K.+K.K",6,1024,3); // 1 and 2 KiB expire together after a second.
     noDescriptor = YES;
-    run("K.K",2,1024,0);       // Descriptor pressure cannot lose output or cause a wait.
+    run("K.K",2,1024,0);       // Neither descriptor nor batch allocation failure can lose output.
 }

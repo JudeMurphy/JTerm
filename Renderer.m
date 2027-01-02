@@ -14,6 +14,40 @@ static inline Cell baseCell(Terminal *t, VTermScreenCell src) {
         .style=(src.attrs.underline ? 1 : 0) | (src.attrs.strike ? 2 : 0) };
 }
 
+// Missing glyphs fall back to the cell path, including atlas reset and retry.
+static inline BOOL paintAscii(Terminal *t, Cell *line, const uint32_t ascii[4][128],
+                              const unsigned char *text, int col, int end, int used, VTermScreenCell style) {
+    Cell base = baseCell(t,style);
+    const uint32_t *atlas = ascii[style.attrs.bold + 2*style.attrs.italic];
+    int limit = style.attrs.conceal ? col : MIN(used,end);
+    for (; col<limit; col++) {
+        uint32_t pos = text[col] <= ' ' ? UINT16_MAX : atlas[text[col]];
+        if (!pos) return NO;
+        line[col] = base;
+        line[col].x = (uint16_t)pos;
+        line[col].y = pos >> 16;
+    }
+    for (; col<end; col++) line[col] = base;
+    return YES;
+}
+
+typedef struct {
+    const unsigned char *text;
+    int used, bytes;
+} Codepoints;
+
+static inline uint32_t pointAt(Codepoints points, int col) {
+    if (col >= points.used) return 0;
+    if (points.bytes == 2) {
+        uint16_t half;
+        memcpy(&half,points.text+2*col,sizeof half);
+        return half == UINT16_MAX ? UINT32_MAX : half;
+    }
+    uint32_t ch;
+    memcpy(&ch,points.text+4*col,sizeof ch);
+    return ch;
+}
+
 static inline void paintSelection(Terminal *t, Cell *c) {
     c->paper = t->selection;
     c->ink = 0xFFFFFF;
@@ -33,8 +67,8 @@ typedef struct {
     int font, width;
 } GlyphKey;
 typedef struct {
-    uint32_t ch, slot;
-    int font, width;
+    uint64_t key;
+    uint32_t slot;
 } SingleGlyph;
 
 NSString *cellString(VTermScreenCell cell) {
@@ -52,10 +86,37 @@ NSString *cellString(VTermScreenCell cell) {
 }
 
 typedef struct {
+    uint64_t stamp;
+    int row, col, shape;
+    uint32_t color;
+} CursorRow;
+
+typedef struct {
+    CursorRow cursor;
     uint64_t stamp[VTERM_TRACKED_ROWS];
     uint64_t screen, revision;
     int offset;
+    NSRange selection;
+    uint32_t selectionColor;
 } GridCache;
+
+// Live row stamps include the current highlight. When dragging, keep the
+// fully highlighted rows and invalidate only rows whose coverage changed.
+static void updateSelection(GridCache *cache, Terminal *t, NSRange selection) {
+    NSRange old = cache->selection;
+    BOOL recolor = cache->selectionColor != t->selection;
+    if (!recolor && NSEqualRanges(old,selection)) return;
+    for (int r=0; r<MIN(t->rows,VTERM_TRACKED_ROWS); r++) {
+        NSRange line = NSMakeRange((r+HistoryLimit)*t->cols,t->cols);
+        NSRange a = NSIntersectionRange(old,line), b = NSIntersectionRange(selection,line);
+        if (a.length != b.length || (a.length && (a.location != b.location || recolor))) {
+            cache->stamp[r] = 0;
+            if (cache->cursor.row == r) cache->cursor.stamp = 0;
+        }
+    }
+    cache->selection = selection;
+    cache->selectionColor = t->selection;
+}
 
 // The first live row stamp also changes on palette edits and screen replacement.
 static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache,
@@ -92,7 +153,7 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     NSFont *fonts[4];
     int width, height, next, across, capacity;
     uint32_t ascii[4][128];
-    SingleGlyph recent[256];
+    SingleGlyph recent[64][4];
     CGContextRef bitmap;
     uint64_t version; // Changes when saved positions become invalid.
     __weak Renderer *filler;
@@ -152,6 +213,74 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     texture = [device newTextureWithDescriptor:desc];
 }
 @end
+
+// Keep four recent variants together. A different font, or another script
+// sharing a low byte, need not displace the only copy of a hot glyph.
+static inline SingleGlyph *glyphSet(Atlas *atlas, uint32_t ch) {
+    return atlas->recent[(ch ^ (ch >> 6) ^ (ch >> 12)) & 63];
+}
+
+static inline uint64_t glyphKey(uint32_t ch, int font, int width) {
+    return (uint64_t)ch << 16 | font << 8 | width;
+}
+
+static inline uint32_t findGlyph(SingleGlyph *set, uint64_t key) {
+    for (int i=0; i<4; i++) if (set[i].key == key) return set[i].slot;
+    return 0;
+}
+
+// Single code points share the atlas with the full cell path. If a glyph is
+// missing, that path handles shaping, cache collisions and atlas resets.
+static BOOL paintPoints(Terminal *t, Cell *line, Atlas *atlas, int width, Codepoints points,
+                        int col, int end, VTermScreenCell style) {
+    Cell base = baseCell(t,style);
+    int font = style.attrs.bold + 2*style.attrs.italic;
+    int limit = MIN(points.used,end);
+    for (; col<limit; col++) {
+        uint32_t ch = pointAt(points,col);
+        if (ch == UINT32_MAX) return NO;
+        bool wide = pointAt(points,col+1) == UINT32_MAX;
+        Cell cell = base;
+        if (ch && ch != ' ' && !style.attrs.conceal) {
+            uint32_t slot;
+            if (ch < 128) {
+                if (wide) return NO;
+                slot = atlas->ascii[font][ch];
+            } else {
+                slot = findGlyph(glyphSet(atlas,ch),glyphKey(ch,font,1+wide));
+            }
+            if (!slot) return NO;
+            cell.x = (uint16_t)slot;
+            cell.y = slot >> 16;
+            if (ch >= 0x1F000 && ch <= 0x1FAFF) cell.style |= 16;
+        }
+        line[col] = cell;
+        if (wide) {
+            if (++col >= limit) return NO;
+            if (cell.x != UINT16_MAX) cell.x += width;
+            line[col] = cell;
+        }
+    }
+    for (; col<end; col++) line[col] = base;
+    return YES;
+}
+
+static BOOL paintRuns(Terminal *t, int row, Cell *line, Atlas *atlas, int width, Codepoints *points) {
+    VTermTextRuns runs;
+    const unsigned char *text = terminalTextRuns(t,row,&runs);
+    if (!text) return NO;
+    if (runs.bytes > 1) *points = (Codepoints){text,runs.used,runs.bytes};
+    VTermScreenCell style = {0};
+    for (int col=0; col<t->cols; ) {
+        int end = vterm_next_text_run(&runs,t->cols,&style);
+        if (end <= col || end > t->cols) return NO;
+        if (runs.bytes == 1) {
+            if (!paintAscii(t,line,atlas->ascii,text,col,end,runs.used,style)) return NO;
+        } else if (!paintPoints(t,line,atlas,width,*points,col,end,style)) return NO;
+        col = end;
+    }
+    return YES;
+}
 
 @implementation Renderer {
     CAMetalLayer *_layer;
@@ -231,10 +360,13 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     unsigned ch = cell.chars[0];
     int font = cell.attrs.bold + 2 * cell.attrs.italic;
     if (cell.chars[1] || ch < 128) return [self atlasSlot:cell];
-    SingleGlyph *hit = &_atlas->recent[ch % 256];
-    if (hit->ch == ch && hit->font == font && hit->width == cell.width) return hit->slot;
-    unsigned slot = [self atlasSlot:cell];
-    *hit = (SingleGlyph){ch, slot, font, cell.width};
+    SingleGlyph *set = glyphSet(_atlas,ch);
+    uint64_t key = glyphKey(ch,font,cell.width);
+    unsigned slot = findGlyph(set,key);
+    if (slot) return slot;
+    slot = [self atlasSlot:cell];
+    memmove(set+1,set,3*sizeof *set);
+    set[0] = (SingleGlyph){key,slot};
     return slot;
 }
 
@@ -282,7 +414,19 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     int top = MAX(0, (size.height - _height*t->rows)/2);
     Layout layout = {left,top,_width,_height,t->cols,t->rows,t->background,t->cursor};
     int slot = _frame;
-    _frame = (_frame+1)%3;
+    // A complete history page can still be in another idle grid. Prefer it
+    // and let reuseHistory check the screen and palette after invalidation.
+    if (offset >= t->rows && offset <= t->history && !selection.length) {
+        for (int i=0; i<3; i++) {
+            if (_cache[i].screen && _cache[i].offset == offset &&
+                _cache[i].revision == t->historyRevision &&
+                (!_frames[i] || _frames[i].status >= MTLCommandBufferStatusCompleted)) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    _frame = (slot+1)%3;
     NSUInteger bytes = t->rows*t->cols*sizeof(Cell);
     if (_grids[slot].length != bytes || (_frames[slot] && _frames[slot].status < MTLCommandBufferStatusCompleted)) {
         memset(&_cache[slot], 0, sizeof _cache[slot]);
@@ -309,6 +453,10 @@ retry:
         memset(_cache, 0, sizeof _cache);
         _atlasVersion = _atlas->version;
     }
+    if (selection.length || _cache[slot].selection.length)
+        updateSelection(&_cache[slot],t,offset ? NSMakeRange(0,0) : selection);
+    CursorRow old = _cache[slot].cursor;
+    _cache[slot].cursor.stamp = 0;
     if (offset > 0 && offset <= t->history && !selection.length)
         reuse = reuseHistory(t,offset,cells,&_cache[slot],source,&_cache[previous]);
     else {
@@ -319,7 +467,7 @@ retry:
             if (cursor.row < t->rows/2) first = cursor.row+1;
             else end = cursor.row;
         }
-        int same = !offset && !selection.length ?
+        int same = !offset ?
             vterm_screen_matching_rows(t->screen,_cache[slot].stamp,first,end) : 0;
         reuse = NSMakeRange(first,same);
     }
@@ -332,17 +480,26 @@ retry:
         NSUInteger start = (row+HistoryLimit)*t->cols;
         BOOL selected = selection.length && selection.location < start+t->cols && NSMaxRange(selection) > start;
         int caret = focused && t->cursorVisible && row == cursor.row ? cursor.col : -1;
-        BOOL plain = !selected && caret < 0;
         if (r < VTERM_TRACKED_ROWS) {
             int physical;
-            uint64_t stamp = plain ? vterm_screen_row_stamp(t->screen,row,&physical) : 0;
+            uint64_t stamp = !selected || !offset ? vterm_screen_row_stamp(t->screen,row,&physical) : 0;
+            // Keep the cursor stamp separate so a scroll never copies a painted cursor as plain text.
+            if (stamp && caret >= 0) {
+                _cache[slot].cursor = (CursorRow){stamp,r,caret,t->cursorShape,t->cursor};
+                if (old.stamp == stamp && old.row == r && old.col == caret &&
+                    old.shape == t->cursorShape && old.color == t->cursor) continue;
+                stamp = 0;
+            }
             if (stamp && _cache[slot].stamp[r] == stamp) continue;
             _cache[slot].stamp[r] = stamp;
-            if (stamp) {
+            if (stamp && !selected) {
                 int from = _lastRow[physical];
                 _lastRow[physical] = r;
                 // Full-width scrolling rotates physical rows. Both readers leave the last grid intact.
-                if (source && _cache[previous].stamp[from] == stamp) {
+                // A highlighted source row cannot be copied as plain text.
+                if (source && _cache[previous].stamp[from] == stamp &&
+                    (!_cache[previous].selection.length || !NSIntersectionRange(_cache[previous].selection,
+                        NSMakeRange((from+HistoryLimit)*t->cols,t->cols)).length)) {
                     memcpy(cells+r*t->cols, source+from*t->cols, t->cols*sizeof(Cell));
                     continue;
                 }
@@ -351,29 +508,23 @@ retry:
         VTermScreenCell style = {0};
         int used;
         const unsigned char *text = terminalAsciiRow(t,row,&used,&style);
-        if (text) {
-            Cell *line = cells + r*t->cols;
-            Cell base = baseCell(t,style);
-            const uint32_t *atlas = _atlas->ascii[style.attrs.bold + 2*style.attrs.italic];
-            int col;
-            for (col=0; col<used; col++) {
-                uint32_t pos = text[col] <= ' ' ? UINT16_MAX : atlas[text[col]];
-                if (!pos) break;
-                line[col] = base;
-                line[col].x = (uint16_t)pos;
-                line[col].y = pos >> 16;
+        Cell *line = cells + r*t->cols;
+        Codepoints points = {0};
+        if (text ? paintAscii(t,line,_atlas->ascii,text,0,t->cols,used,style)
+                 : paintRuns(t,row,line,_atlas,_width,&points)) {
+            // Like the cell path, copy a wide glyph's highlight and cursor from its first half.
+            if (selected) {
+                int from = MAX(start,selection.location)-start;
+                int to = MIN(start+t->cols,NSMaxRange(selection))-start;
+                if (pointAt(points,from) == UINT32_MAX) from++;
+                if (pointAt(points,to) == UINT32_MAX) to++;
+                for (int i=from; i<to; i++) paintSelection(t,&line[i]);
             }
-            // A missing glyph takes the normal path, including atlas reset.
-            if (col == used) {
-                for (; col<t->cols; col++) line[col] = base;
-                if (selected) {
-                    int from = MAX(start,selection.location)-start;
-                    int to = MIN(start+t->cols,NSMaxRange(selection))-start;
-                    for (int i=from; i<to; i++) paintSelection(t,&line[i]);
-                }
-                if (caret >= 0 && caret < t->cols) paintCursor(t,&line[caret]);
-                continue;
+            if (caret >= 0 && caret < t->cols && pointAt(points,caret) != UINT32_MAX) {
+                paintCursor(t,&line[caret]);
+                if (pointAt(points,caret+1) == UINT32_MAX) paintCursor(t,&line[caret+1]);
             }
+            continue;
         }
         int blankStart = selected ? t->cols : vterm_screen_blank_start(t->screen,row);
         int end = blankStart < t->cols ? blankStart+1 : t->cols;
@@ -405,7 +556,6 @@ retry:
         }
         // Reuse this frame's first erased cell, including its current background.
         if (end < t->cols) {
-            Cell *line = cells + r*t->cols;
             Cell blank = line[end-1];
             for (int col=end; col<t->cols; col++) line[col] = blank;
         }

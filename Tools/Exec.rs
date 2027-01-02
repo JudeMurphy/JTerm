@@ -26,6 +26,14 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     // SAFETY: Darwin provides argc valid C strings followed by a null pointer.
     // Shifting by one retains the terminator, including for a single program.
     unsafe {
+        if argc == 2 && core::ffi::CStr::from_ptr(*argv.add(1)).to_bytes() == b"--version" {
+            let version = concat!("jterm-exec ", env!("JTERM_VERSION"), "\n").as_bytes();
+            return if write(1, version.as_ptr(), version.len()) == version.len() as isize {
+                0
+            } else {
+                2
+            };
+        }
         if argc < 2 || **argv.add(1) != b'/' as c_char {
             write(2, USAGE.as_ptr(), USAGE.len());
             return 2;

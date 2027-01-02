@@ -29,6 +29,10 @@ The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the 
 
 </details>
 
+## JTerm 1.0.1
+
+Run `jterm-jobs --version` or `jterm-exec --version` as the only argument to print the helper name and version. Neither invocation starts a job. For independent jobs, keep reading events until every accepted ID has a final result. The runner can send several queued acknowledgments in a single write. Split by newline and keep partial lines across reads. For project files use the [shared read-only MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code).
+
 ## First launch permissions
 
 The first time you open the JTerm app, choose which permissions you want to review. **Continue** dismisses setup without granting anything else. **Ask Next Time** brings it back on the next launch. Reopen it from **JTerm → Permissions…**.

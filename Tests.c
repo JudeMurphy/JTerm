@@ -40,6 +40,16 @@ static void sameScreen(Terminal *a, Terminal *b) {
 static void prefixTest(void) {
     extern size_t scan_rows(const char *, size_t, size_t, size_t, bool, size_t (*)[1025]);
     size_t offsets[1025];
+    // A full plain row, a styled row, then a row that needs a wrap.
+    for (int cols=3; cols<=257; cols++) {
+        char mixed[600];
+        int len = snprintf(mixed,sizeof mixed,"%0*d\r\n\033[31mR\033[0m\r\n%0*d\r\n",cols,1,cols+1,2);
+        int start = len-cols-3;
+        assert(scan_rows(mixed,len,cols,4,false,&offsets)==2);
+        assert(offsets[1]==cols+2 && offsets[2]==start);
+        assert(scan_rows(mixed,len,cols,4,true,&offsets)==4);
+        assert(offsets[3]==((1ull<<63)|(start+cols)) && offsets[4]==len);
+    }
     // Same label, different suffix. A changed reset must end the batch even
     // when its length is unchanged. Count the columns of the label and no SGR.
     const char data[] = "\033[32m界\033[0m a\r\n\033[32m界\033[0m bb\r\n\033[32m界\033[1m c\r\n";
@@ -465,12 +475,43 @@ static int expandedRow(int cols, const void *data, size_t size, bool reverse, vo
     return 1;
 }
 
+static int rejectPrefix(int cols, int used, const void *data, size_t size, bool reverse, void *user) {
+    assert(cols==12 && used==10 && !memcmp(data,"qredredred",10));
+    ++*(int *)user;
+    return 0;
+}
+
+static int expandedPrefix(int cols, const void *data, size_t size, bool reverse, void *user) {
+    VTermScreenCell first, red, blank;
+    vterm_history_cell(data,0,cols,reverse,&first);
+    vterm_history_cell(data,3,cols,reverse,&red);
+    vterm_history_cell(data,11,cols,reverse,&blank);
+    for (int i=0; i<10; i++) assert(vterm_row_chars(data,i)[0]=="qredredred"[i]);
+    assert(!blank.chars[0]);
+    assert(vterm_color_is_equal(&first.fg,&blank.fg) && !vterm_color_is_equal(&first.fg,&red.fg));
+    *(int *)user += 2;
+    return 1;
+}
+
 static void shortHistory(void) {
     int calls=0;
     terminalInit(&t,2,12);
     const VTermScreenCallbacks cb={.sb_pushpacked=oldPacked, .sb_pushrow=expandedRow};
     vterm_screen_set_callbacks(t.screen,&cb,&calls);
     FEED("q\r\n\r\n");
+#ifdef M4TERM_REFERENCE
+    assert(calls==2);
+#else
+    assert(calls==3);
+#endif
+    terminalFree(&t);
+
+    // The original text must survive a declined compact row, even with overlap.
+    calls=0;
+    terminalInit(&t,2,12);
+    const VTermScreenCallbacks prefix={.sb_pushpacked_prefix=rejectPrefix, .sb_pushrow=expandedPrefix};
+    vterm_screen_set_callbacks(t.screen,&prefix,&calls);
+    FEED("q\033[31mredredred\033[0m\r\n\r\n");
 #ifdef M4TERM_REFERENCE
     assert(calls==2);
 #else
@@ -509,9 +550,13 @@ static void mixedHistory(void) {
             assert(n>0 && (size_t)n<sizeof data-size);
             size+=n;
         }
+        // Keep a scrolled viewport through more than one lap of the history ring.
+        if (phase) t.offset=direct.offset=2;
         terminalFeed(&t,data,size);
         vterm_input_write(direct.vt,data,size);
         sameScreen(&t,&direct);
+        assert(t.historyRevision == direct.historyRevision && t.head == direct.head);
+        assert(t.offset == (phase ? t.limit : 0));
         terminalResize(&t,6+phase,640);
         terminalResize(&direct,6+phase,640);
         sameScreen(&t,&direct);
@@ -538,12 +583,12 @@ static void scrollReuse(void) {
 }
 
 static void tests(void) {
-    char buf[100];
+    char buf[333];
     for (int c=0; c<256; c++) {
-        for (int i=0; i<96; i++) {
+        for (int i=0; i<sizeof buf; i++) {
             memset(buf, ' ', sizeof buf);
             buf[i] = c;
-            assert(ascii_run(buf,96) == (c < 32 || c >= 127 ? i : 96));
+            assert(ascii_run(buf,sizeof buf) == (c < 32 || c >= 127 ? i : sizeof buf));
             assert(ascii_run(buf,i) == i);
             for (int len=8; len<16 && i<len; len++)
                 assert(ascii_run(buf,len) == (c < 32 || c >= 127 ? i : len));
@@ -678,6 +723,10 @@ static void doubleWidthInOneColumn(void) {
 // The same bytes one at a time must give the same cells, cursor and wrap.
 static void mixedRuns(void) {
     static const char *const cases[] = {
+        "éabc\u0300defghijk\u036f",                                   // Marks on the fourth glyph.
+        "αβγδ\u0483εζηθ界abc",                                        // Mark before a mixed-width suffix.
+        "\u0370Ж\u0482Ω123456\033[2b",                                // Narrow limits, full row and repeat.
+        "界abcdefghi\u0301jklmnop",                                   // Wrap with one column left.
         "caf\303\251 na\303\257ve \346\227\245\346\234\254 ok",         // One and two columns.
         "\303\2511234567\346\227\245x",                                 // Wide, one column left.
         "\303\25112345678\303\251y",                                    // Fills the row, then wraps.
@@ -825,6 +874,30 @@ static void resetPen(void) {
         !b.attrs.conceal && !b.attrs.strike && !b.attrs.font && !b.attrs.small && !b.attrs.baseline);
     assert(VTERM_COLOR_IS_DEFAULT_FG(&b.fg) && VTERM_COLOR_IS_DEFAULT_BG(&b.bg) && !VTERM_COLOR_IS_DEFAULT_FG(&a.fg));
     terminalFree(&t);
+}
+
+static int checkArguments(const char *leader, const long args[], int count, const char *intermed, char command, void *user) {
+    static const long expected[] = { CSI_ARG_MISSING, 0, 12, 123456, 31, CSI_ARG_MISSING };
+    assert(leader && !strcmp(leader,"?") && !intermed && command=='l');
+    assert(count == 6 && !memcmp(args,expected,sizeof expected));
+    (*(int *)user)++;
+    return 1;
+}
+
+// Compare the complete CSI with the byte parser at every split, including within a saturated number.
+static void splitArguments(void) {
+    const VTermParserCallbacks callbacks = { .csi = checkArguments };
+    const char input[] = "\033[?;0;000000012;123456789;31;l";
+    VTerm *vt = vterm_new(3,12);
+    int calls = 0;
+    vterm_parser_set_callbacks(vt,&callbacks,&calls);
+    for (size_t i=0; i<sizeof input; i++) {
+        calls = 0;
+        vterm_input_write(vt,input,i);
+        vterm_input_write(vt,input+i,sizeof input-1-i);
+        assert(calls == 1);
+    }
+    vterm_free(vt);
 }
 
 // An empty argument is not 0: only a 0 picks the first color of the palette.
@@ -1150,6 +1223,18 @@ static void wideRows(void) {
 
 // Remembered widths of the first plane and the emoji block must not share a place.
 static void rememberedWidths(void) {
+    // A cached standalone width of zero can mean a control, a normal mark
+    // or a mark that also occupies two cells when appended to a cluster.
+    static const struct { uint32_t cp; int width, mark, columns; } cases[] = {
+        {0,0,0,0}, {0x1f,-1,0,0}, {0x7f,-1,0,0}, {0x9f,-1,0,0}, {0xa0,1,0,1},
+        {0x300,0,1,0}, {0x1100,2,0,2}, {0x302a,2,1,0}, {0x309a,2,1,0},
+        {0x10a01,0,1,0}, {0x1fa01,1,0,1}, {0x1f600,2,0,2}, {0x20000,2,0,2}
+    };
+    for (int round=0; round<2; round++) for (size_t i=0; i<sizeof cases/sizeof *cases; i++) {
+        assert(vterm_unicode_columns(cases[i].cp)==cases[i].columns);
+        assert(vterm_unicode_width(cases[i].cp)==cases[i].width);
+        assert(vterm_unicode_is_combining(cases[i].cp)==cases[i].mark);
+    }
     for (int round=0; round<2; round++) for (uint32_t c=0x20; c<0x21000; c++) {
         int columns = vterm_unicode_is_combining(c) ? 0 : vterm_unicode_width(c);
         assert(vterm_unicode_columns(c) == (columns < 0 ? 0 : columns));
@@ -1164,6 +1249,7 @@ int main(int argc, char **argv) {
     savedEnd();
     manyPens();
     erasedTail();
+    splitArguments();
     emptyArgument();
     resetPen();
     rowsMove();

@@ -2,14 +2,16 @@
 #import "Renderer.h"
 #import <Metal/Metal.h>
 
-static size_t visits;
+static size_t visits, rowsDrawn;
 static BOOL forceFull;
 #define terminalCell(...) (visits++, terminalCell(__VA_ARGS__))
 #define vterm_screen_row_stamp(...) (forceFull ? 0 : vterm_screen_row_stamp(__VA_ARGS__))
 #define vterm_screen_matching_rows(...) (forceFull ? 0 : vterm_screen_matching_rows(__VA_ARGS__))
 #define vterm_screen_blank_start(...) (forceFull ? INT_MAX : vterm_screen_blank_start(__VA_ARGS__))
-#define terminalAsciiRow(...) (forceFull ? NULL : terminalAsciiRow(__VA_ARGS__))
+#define terminalAsciiRow(...) (forceFull ? NULL : (rowsDrawn++, terminalAsciiRow(__VA_ARGS__)))
+#define terminalTextRuns(...) (forceFull ? NULL : terminalTextRuns(__VA_ARGS__))
 #import "../Renderer.m"
+#undef terminalTextRuns
 #undef terminalAsciiRow
 #undef vterm_screen_blank_start
 #undef vterm_screen_matching_rows
@@ -43,7 +45,7 @@ static uint32_t *pixels(Renderer *renderer) {
 static size_t compareSelection(Renderer *renderer, Renderer *full, Terminal *t, int offset, BOOL focus,
                                NSRange selection) {
     @autoreleasepool {
-        visits = 0;
+        visits = rowsDrawn = 0;
         [renderer draw:t offset:offset selection:selection focused:focus];
         size_t work = visits;
         NSUInteger length = last.texture.width * last.texture.height * 4;
@@ -160,16 +162,127 @@ int main(void) { @autoreleasepool {
         size_t reads = compareFrame(renderer,full,&cursorTail,0,YES);
         if (reads > 5) return fprintf(stderr,"Read %zu cells including an erased cursor row\n",reads),1;
     }
+    // Reuse an unchanged colored row, then alter the cursor without touching its text.
+    const char coloredCursor[] = "\r\033[31m界";
+    terminalFeed(&cursorTail,coloredCursor,sizeof coloredCursor-1);
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&cursorTail,0,YES);
+    size_t revisited = compareFrame(renderer,full,&cursorTail,0,YES);
+    if (revisited) return fprintf(stderr,"Reread %zu cells on an unchanged cursor row\n",revisited),1;
+    cursorTail.cursorShape = VTERM_PROP_CURSORSHAPE_BLOCK;
+    compareFrame(renderer,full,&cursorTail,0,YES);
+    cursorTail.cursor ^= 0xffffff;
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&cursorTail,0,YES);
+    terminalFeed(&cursorTail,"\033[1G",4);
+    compareFrame(renderer,full,&cursorTail,0,YES);
+    compareFrame(renderer,full,&cursorTail,0,NO);
+    compareFrame(renderer,full,&cursorTail,0,YES);
     terminalFree(&cursorTail);
+
+    Terminal highlight;
+    terminalInit(&highlight,4,10);
+    const char mixed[] = "0\r\n1界\r\n\033[31m2界\033[0m\r\n3界\r\n4界";
+    terminalFeed(&highlight,mixed,sizeof mixed-1);
+    NSRange marked = NSMakeRange(HistoryLimit*10+1,21);
+    for (int i=0; i<3; i++) compareSelection(renderer,full,&highlight,0,YES,marked);
+    size_t unchanged = compareSelection(renderer,full,&highlight,0,YES,marked);
+    marked.length++;
+    size_t dragged = compareSelection(renderer,full,&highlight,0,YES,marked);
+    if (unchanged || dragged > 10)
+        return fprintf(stderr,"Cell reads on unchanged highlight: %zu, moved end: %zu\n",unchanged,dragged),1;
+    highlight.selection ^= 0xffffff;
+    for (int i=0; i<3; i++) compareSelection(renderer,full,&highlight,0,YES,marked);
+    marked.length = 34; // Include the caret, then shift to scrollback.
+    compareSelection(renderer,full,&highlight,0,YES,marked);
+    compareSelection(renderer,full,&highlight,1,YES,marked);
+    compareSelection(renderer,full,&highlight,0,NO,marked);
+    terminalFeed(&highlight,next,strlen(next));
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&highlight,0,YES);
+    terminalFree(&highlight);
+
+    // Cached glyphs with several pens should need no individual cell reads.
+    Terminal runs;
+    terminalInit(&runs,4,10);
+    const char styled[] = "\033[1;31mAB\033[0;3;4;9;7;44mCD\033[0m\033[6G\033[38;5;17mEF\033[m";
+    const char line[] = "\033[1;31mAB\033[0;3;4;9;7;44mCD\033[0m \033[38;5;17mEF\033[m\r\n";
+    for (int i=0; i<2; i++) {
+        terminalFeed(&runs,"\r\033[2K",5);
+        terminalFeed(&runs,styled,sizeof styled-1);
+        size_t reads = compareSelection(renderer,full,&runs,0,YES,NSMakeRange(HistoryLimit*10+1,8));
+        if (i && reads) return fprintf(stderr,"Converted %zu cells in a styled row\n",reads),1;
+    }
+    for (int i=0; i<12; i++) terminalFeed(&runs,line,sizeof line-1);
+    assert(terminalHistoryLine(&runs,-4)->packedCols==7);
+    assert(!compareSelection(renderer,full,&runs,4,NO,NSMakeRange((HistoryLimit-4)*10+2,35)));
+    char many[80*(sizeof line-1)];
+    for (int i=0; i<80; i++) memcpy(many+i*(sizeof line-1),line,sizeof line-1);
+    terminalFeed(&runs,many,sizeof many);
+    assert(terminalHistoryLine(&runs,-10)->encoded);
+    assert(!compareFrame(renderer,full,&runs,10,YES));
+    terminalFeed(&runs,"\033[?5h",5);
+    compareFrame(renderer,full,&runs,0,NO);
+    terminalFree(&runs);
+
+    terminalInit(&runs,4,10);
+    const char empty[2048] = "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n";
+    terminalFeed(&runs,"\r\n\r\n\r\n",6);
+    terminalFeed(&runs,empty,sizeof empty);
+    assert(terminalHistoryLine(&runs,-4)->encoded==1);
+    assert(!compareFrame(renderer,full,&runs,4,YES));
+    terminalFree(&runs);
+
+    // Exercise each half of a wide character, from both ends of the selection.
+    Terminal unicode;
+    terminalInit(&unicode,4,10);
+    const char greeting[] = "\033[1;34mAé界\033[mZ💡";
+    for (int i=0; i<9; i++) {
+        char edit[128];
+        int n = snprintf(edit,sizeof edit,"\r\033[2K%s\033[%dG",greeting,i+1);
+        terminalFeed(&unicode,edit,n);
+        NSRange mark = NSMakeRange(HistoryLimit*10+i,1);
+        size_t reads = compareSelection(renderer,full,&unicode,0,YES,mark);
+        if (i && reads) return fprintf(stderr,"Converted %zu cells in a Unicode row\n",reads),1;
+    }
+    // Same low byte, plus another font for the first glyph.
+    const char variants[] = "\r\033[2K一伀\033[1m一\033[0m伀";
+    for (int i=0; i<2; i++) {
+        terminalFeed(&unicode,variants,sizeof variants-1);
+        size_t reads = compareFrame(renderer,full,&unicode,0,YES);
+        if (i && reads) return fprintf(stderr,"Missed cached Unicode variants: %zu cells\n",reads),1;
+    }
+    const char *wideLines[] = { "\033[1;34mAé界\033[mZ\r\n", "\033[1;34mAé界\033[mZ💡\r\n" };
+    for (int i=0; i<2; i++) {
+        for (int j=0; j<12; j++) terminalFeed(&unicode,wideLines[i],strlen(wideLines[i]));
+        assert(terminalHistoryLine(&unicode,-4)->widePacked == (i?4:2));
+        assert(!compareSelection(renderer,full,&unicode,4,NO,NSMakeRange((HistoryLimit-4)*10+3,23)));
+    }
+    char bulk[4096];
+    int length = 0;
+    for (int i=0; i<120; i++) length += sprintf(bulk+length,"%s",wideLines[0]);
+    terminalFeed(&unicode,bulk,length);
+    assert(terminalHistoryLine(&unicode,-10)->encoded);
+    assert(!compareFrame(renderer,full,&unicode,10,NO));
+    // A combining mark in a saved template must still reach the shaper.
+    const char accented[] = "e\xCC\x81 and 界\r\n";
+    for (int i=0; i<12; i++) terminalFeed(&unicode,accented,sizeof accented-1);
+    assert(compareFrame(renderer,full,&unicode,4,NO));
+    terminalFree(&unicode);
 
     Terminal saved;
     terminalInit(&saved,4,10);
     const char *history = "\033[31m0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\033[m";
     terminalFeed(&saved,history,strlen(history));
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&saved,0,YES);
+    compareSelection(renderer,full,&saved,0,YES,NSMakeRange((HistoryLimit+3)*10,3));
+    compareFrame(renderer,full,&saved,1,YES);
+    for (int i=0; i<3; i++) compareFrame(renderer,full,&saved,0,YES);
     for (int i=0; i<3; i++) compareFrame(renderer,full,&saved,4,YES);
-    assert(compareFrame(renderer,full,&saved,4,YES)==0);
-    assert(compareFrame(renderer,full,&saved,5,YES)==10);
-    assert(compareFrame(renderer,full,&saved,4,YES)<=10);
+    assert(!compareFrame(renderer,full,&saved,4,YES) && !rowsDrawn);
+    // Only one new row, with a colored digit followed by blank cells.
+    assert(!compareFrame(renderer,full,&saved,5,YES) && rowsDrawn==1);
+    assert(!compareFrame(renderer,full,&saved,4,YES) && rowsDrawn<=1);
+    // Both pages are still in completed buffers. Revisiting either draws no rows.
+    assert(!compareFrame(renderer,full,&saved,5,YES) && !rowsDrawn);
+    assert(!compareFrame(renderer,full,&saved,4,YES) && !rowsDrawn);
     compareSelection(renderer,full,&saved,4,YES,NSMakeRange((HistoryLimit-3)*10,11));
     compareFrame(renderer,full,&saved,4,YES);
     compareFrame(renderer,full,&saved,2,YES);

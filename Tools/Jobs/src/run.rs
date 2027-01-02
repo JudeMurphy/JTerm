@@ -94,25 +94,32 @@ struct Capture {
 impl Capture {
     fn add(&mut self, bytes: &[u8], limit: usize, id: u32, dir: &mut Option<PathBuf>) {
         self.total += bytes.len();
-        if self.file.is_none() {
+        let start = limit / 4;
+        let keep = limit - start;
+        let mut suffix = if self.file.is_none() {
             self.head.extend_from_slice(bytes);
             if limit == 0 || self.total <= limit {
                 return;
             }
             self.file = Some(save(id, &self.head, dir).map_err(|e| e.to_string()));
-            self.tail = self.head.split_off(limit / 4);
+            &self.head[start..]
         } else {
-            self.tail.extend_from_slice(bytes);
             if let Some(Ok((file, _))) = &mut self.file
                 && let Err(e) = file.write_all(bytes)
             {
                 self.file = Some(Err(e.to_string()));
             }
+            bytes
+        };
+        // Preserve the extra lines available to last() until the usual trim threshold.
+        let len = self.tail.len() + suffix.len();
+        if len > 2 * keep {
+            let drop = len - keep;
+            suffix = &suffix[drop.saturating_sub(self.tail.len())..];
+            self.tail.drain(..drop.min(self.tail.len()));
         }
-        let keep = limit - limit / 4;
-        if self.tail.len() > 2 * keep {
-            self.tail.drain(..self.tail.len() - keep);
-        }
+        self.tail.extend_from_slice(suffix);
+        self.head.truncate(start);
     }
 
     /// Only the last lines. None when nothing would be cut, the lines are not at hand or
@@ -139,14 +146,14 @@ impl Capture {
         if start == 0 || (limit != 0 && kept.len() - start > limit) {
             return None;
         }
-        let shown = kept[start..].to_vec();
+        let shown = &kept[start..];
         match &self.file {
             Some(Err(_)) => return None,
             Some(Ok(_)) => {}
             None => self.file = Some(Ok(save(id, &self.head, dir).ok()?)),
         }
         let mut out = self.note(self.total - shown.len());
-        out.extend(shown);
+        out.extend_from_slice(shown);
         Some(out)
     }
 
@@ -393,5 +400,25 @@ mod tests {
         ] {
             assert_eq!(width(cores, busy), want, "{cores} cores, load {busy}");
         }
+    }
+}
+
+#[test]
+fn large_reads_keep_the_exact_suffix_without_growing_for_the_whole_read() {
+    let mut capture = Capture {
+        file: Some(Err(String::new())),
+        ..Capture::default()
+    };
+    let mut old = Vec::new();
+    let mut root = None;
+    for len in [750, 750, 1, 749, 751, 65536, 1500, 1501, 11] {
+        let bytes: Vec<u8> = (0..len).map(|n| n as u8).collect();
+        old.extend_from_slice(&bytes);
+        if old.len() > 1500 {
+            old.drain(..old.len() - 750);
+        }
+        capture.add(&bytes, 1000, 1, &mut root);
+        assert_eq!(capture.tail, old);
+        assert!(capture.tail.capacity() < 65536);
     }
 }

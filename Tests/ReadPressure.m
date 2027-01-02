@@ -65,12 +65,14 @@ static ssize_t takeBlock(int fd, char *bytes, size_t size) {
 
 @interface Probe : Session
 @property(nonatomic,strong) NSMutableData *received;
+@property(nonatomic,strong) NSData *retained;
 @property(nonatomic) BOOL finished;
 @end
 @implementation Probe
 - (void)reap {}  // Socket pair only.
 - (void)consume:(NSData *)chunk eof:(BOOL)eof {
     assert([NSThread isMainThread]);
+    if (!self.retained && chunk.length == 65536) self.retained = chunk;
     [self.received appendData:chunk];
     if (eof) { self.finished = YES; [self close]; }
 }
@@ -138,6 +140,10 @@ int main(void) {
         assert(blocks == 5);
         drain(sessions[2],sizeof row + 1);
         drain(sessions[0],sizeof row + 6*65536);
+        // A consumer can keep the first full chunk while later batches cross the queue.
+        assert(sessions[0].retained.length == 65536);
+        const char *first = sessions[0].retained.bytes;
+        for (int i=0; i<65536; i++) assert(first[i] == 0);
         const char *data = sessions[0].received.bytes;
         for (int i=0; i<6*65536; i++) assert(data[sizeof row+i] == 'A'+i/65536);
         assert(write(peers[2],"!",1) == 1 && shutdown(peers[2],SHUT_WR) == 0);

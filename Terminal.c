@@ -120,17 +120,26 @@ static bool ensureHistory(Terminal *t) {
     return t->lines != NULL;
 }
 
-static inline void commitLine(Terminal *t, Line *line, int cols) {
+static inline int commitLine(Terminal *t, int head, Line *line, int cols) {
     if (t->decoded == line) t->decoded = NULL;
-    if (t->scrollRows) t->scrollRows[t->head % ScrollSlots].source = NULL;
+    if (t->scrollRows) t->scrollRows[head % ScrollSlots].source = NULL;
     line->textCols = 0;
     line->missedSearch = 0;
     line->cols = cols;
-    t->historyRevision++;
-    t->head = (t->head + 1) % t->limit;
-    t->scrolled++;
-    if (t->history < t->limit) t->history++;
-    if (t->offset && t->offset < t->history) t->offset++;
+    return head+1 == t->limit ? 0 : head+1;
+}
+
+// A whole page can advance the viewport at once, even across multiple ring wraps.
+static inline void advanceHistory(Terminal *t, int head, int rows) {
+    t->head = head;
+    t->historyRevision += rows;
+    t->scrolled += rows;
+    t->history += rows;
+    if (t->history > t->limit) t->history = t->limit;
+    if (t->offset && t->offset < t->history) {
+        t->offset += rows;
+        if (t->offset > t->history) t->offset = t->history;
+    }
 }
 
 struct Batch {
@@ -161,7 +170,7 @@ static int saveLine(Terminal *t, int cols, const void *cells, size_t size, bool 
     line->widePacked = format == WidePackedCells ? 4 : format == HalfPackedCells ? 2 : 0;
     line->reverse = reverse;
     vterm_copy_bytes(line->cells, cells, size);
-    commitLine(t,line,cols);
+    advanceHistory(t,commitLine(t,t->head,line,cols),1);
     return 1;
 }
 
@@ -206,16 +215,18 @@ static void saveBatch(Terminal *t, const char *data, size_t count, const size_t 
         page->live += end-i;
         page->used = alignedEnd(base+span);
         memcpy((unsigned char *)page+base,data+start,span);
+        int head = t->head;
         for (size_t j=i; j<end; j++) {
-            Line *line = &t->lines[t->head];
+            Line *line = &t->lines[head];
             size_t at = base + (offsets ? rowStart(offsets,j)-start : (j-i)*width);
             size_t bytes = offsets ? encodedBytes(offsets,j) : width;
             usePage(t,line,page,at,bytes);
             line->encoded = line->capacity;
             line->reverse = line->packed = line->widePacked = line->uniform = false;
             line->packedCols = 0;
-            commitLine(t,line,t->cols);
+            head = commitLine(t,head,line,t->cols);
         }
+        advanceHistory(t,head,end-i);
         i = end;
     }
 }
@@ -335,15 +346,7 @@ static void unpackRow(const Line *line, unsigned char *cell) {
 }
 
 // Replay only self-contained text and SGR rows, isolated from the live PTY and its callbacks.
-static const void *historyRow(Terminal *t, Line *line) {
-    if (line->packed || line->widePacked) {
-        if (t->decoded != line) {
-            unpackRow(line,t->unpacked);
-            t->decoded = line;
-        }
-        return t->unpacked;
-    }
-    if (!line->encoded) return line->cells;
+static VTermScreen *decodeHistory(Terminal *t, Line *line) {
     if (t->decoded != line) {
         if (!t->decoder || t->decoder->cols != line->cols) {
             if (t->decoder) vterm_free(t->decoder);
@@ -359,6 +362,19 @@ static const void *historyRow(Terminal *t, Line *line) {
         vterm_input_write(t->decoder,line->cells,line->encoded);
         t->decoded = line;
     }
+    return t->decoder->screen;
+}
+
+static const void *historyRow(Terminal *t, Line *line) {
+    if (line->packed || line->widePacked) {
+        if (t->decoded != line) {
+            unpackRow(line,t->unpacked);
+            t->decoded = line;
+        }
+        return t->unpacked;
+    }
+    if (!line->encoded) return line->cells;
+    if (t->decoded != line) decodeHistory(t,line);
     return vterm_screen_row(t->decoder->screen,0);
 }
 
@@ -375,10 +391,31 @@ const unsigned char *terminalAsciiRow(Terminal *t, int row, int *used, VTermScre
     if (line->uniform) {
         *used = line->packedCols;
         vterm_history_pen((const unsigned char *)line->cells+*used,line->reverse,style);
-    } else if (line->encoded && line->encoded <= t->cols && ascii_run(line->cells,line->encoded)==line->encoded) {
-        *used = line->encoded;
+    } else if (line->encoded && line->encoded <= t->cols) {
+        // encodedBytes keeps one CR for an otherwise empty row.
+        *used = line->encoded == 1 && *(const char *)line->cells == '\r' ? 0 : line->encoded;
+        if (*used && ascii_run(line->cells,*used) != *used) return NULL;
         *style = (VTermScreenCell){.width=1, .fg=t->state->default_fg, .bg=t->state->default_bg};
     } else return NULL;
+    return line->cells;
+}
+
+const unsigned char *terminalTextRuns(Terminal *t, int row, VTermTextRuns *runs) {
+    if (row >= 0) return vterm_screen_text_runs(t->screen,row,runs);
+    Line *line = terminalHistoryLine(t,row);
+    if (!line || line->cols != t->cols) return NULL;
+    if (line->encoded) {
+        // Skip replaying cached rows that previously needed the scalar path.
+        if (t->scrollRows && t->scrollRows[(line-t->lines) % ScrollSlots].source == line) return NULL;
+        return vterm_screen_text_runs(decodeHistory(t,line),0,runs);
+    }
+    if ((!line->packed && !line->widePacked) || line->uniform) return NULL;
+    // Packed history includes a final template reaching the end of the row.
+    int bytes = line->widePacked ? line->widePacked : 1;
+    size_t size = line->packedCols * bytes;
+    *runs = (VTermTextRuns){ .saved=(const unsigned char *)line->cells+size,
+        .count=(line->capacity-size)/CellBytes, .used=line->packedCols,
+        .bytes=bytes, .reverse=line->reverse };
     return line->cells;
 }
 
@@ -624,7 +661,9 @@ __attribute__((always_inline)) VTermScreenCell terminalCell(Terminal *t, int row
             const VTermScreenCell *cached = scrollCell(t,line,col);
             if (cached) return *cached;
             VTermScreenCell cell = {0};
-            vterm_history_cell(historyRow(t,line),col,line->cols,line->reverse,&cell);
+            // A fallback row with combining marks is already expanded after column zero.
+            const void *rowCells = line->widePacked && t->decoded == line ? t->unpacked : historyRow(t,line);
+            vterm_history_cell(rowCells,col,line->cols,line->reverse,&cell);
             return cell;
         }
     } else if (row >= 0) {

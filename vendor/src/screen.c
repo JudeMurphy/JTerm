@@ -1,6 +1,7 @@
 #include "vterm_internal.h"
 
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -414,6 +415,12 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
   return n;
 }
 
+// Below U+0483 only U+0300–036F combine. The caller already removed controls.
+static inline int narrow(uint32_t c)
+{
+  return c < 0x300 || c - 0x370 < 0x483 - 0x370;
+}
+
 // Writes characters of one or two columns up to the end of the row and moves the
 // cursor. Returns how many. Wraps, clusters and zero width stay with the caller.
 int vterm_put_run(VTermState *state, const uint32_t *points, int count)
@@ -423,8 +430,7 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
   if(!screen || state->cbdata != screen || state->at_phantom || state->mode.insert ||
      state->lineinfo[p.row].doublewidth || state->lineinfo[p.row].doubleheight)
     return 0;
-  // Nothing below U+0300 combines or is wide. The caller removed the controls.
-  #define COLUMNS(c) ((c) < 0x300 ? 1 : vterm_unicode_columns(c))
+  #define COLUMNS(c) ((c) < 0x483 ? narrow(c) : vterm_unicode_columns(c))
   int n = 0, col = p.col, last = col, width = COLUMNS(points[0]);
   if(!width || col + width > screen->cols || (count > 1 && !COLUMNS(points[1])))
     return 0;
@@ -447,6 +453,15 @@ int vterm_put_run(VTermState *state, const uint32_t *points, int count)
   }
   ScreenCell *cells = compact ? NULL : getcell(screen, p.row, 0);
   while(col + width <= screen->cols) {
+    // The fifth character must not combine with the fourth.
+    if(compact && width == 1 && count - n > 4 && screen->cols - col >= 4 &&
+       (narrow(points[n+1]) & narrow(points[n+2]) & narrow(points[n+3]) & narrow(points[n+4]))) {
+      memcpy(text + col, points + n, 4*sizeof(uint32_t));
+      col += 4;
+      last = col - 1;
+      n += 4;
+      continue;
+    }
     int next = n + 1 < count ? COLUMNS(points[n+1]) : -1;
     if(!next)
       break;
@@ -517,9 +532,16 @@ static void sb_pushline_from_row(VTermScreen *screen, int row)
     int cols = screen->cols;
     unsigned char *text = (unsigned char *)(screen->buffer + cols * index);
     tail->clean_suffix = false;
-    // Saved runs already start at cols. A single pen needs no padding.
-    int used = !tail->runs && screen->callbacks->sb_pushpacked_prefix ? tail->used : cols;
-    if(used > tail->used) memset(text + tail->used, 0, used - tail->used);
+    // Place just the text before the saved runs at cols. This row is about
+    // to leave the screen, but a declined callback still needs its original.
+    int used = screen->callbacks->sb_pushpacked_prefix ? tail->used : cols;
+    unsigned char *start = text;
+    if(tail->runs && used < cols) {
+      text += cols - used;
+      if(cols - used >= used) vterm_copy_bytes(text, start, used);
+      else memmove(text, start, used);
+    }
+    else if(used > tail->used) memset(text + tail->used, 0, used - tail->used);
     size_t size = used + tail->runs*sizeof(ScreenCell);
     ScreenCell run = { .chars = { cols }, .pen = tail->used ? tail->ink : tail->blank };
     if(tail->used && tail->used < cols && memcmp(&tail->ink, &tail->blank, sizeof tail->ink)) {
@@ -539,6 +561,7 @@ static void sb_pushline_from_row(VTermScreen *screen, int row)
     if(screen->callbacks->sb_pushpacked_prefix) {
       if(screen->callbacks->sb_pushpacked_prefix(cols, used, text, size, screen->global_reverse, screen->cbdata))
         return;
+      if(text != start && cols - used < used) memmove(start, text, used);
     }
     else if(screen->callbacks->sb_pushpacked(cols, text, size, screen->global_reverse, screen->cbdata))
       return;
@@ -1520,6 +1543,48 @@ void vterm_history_pen(const void *pen, bool reverse, VTermScreenCell *style)
   // The pen immediately follows packed text and may be unaligned.
   memcpy(&cell.pen, pen, sizeof cell.pen);
   vterm_history_cell(&cell, 0, 1, reverse, style);
+}
+
+const unsigned char *vterm_screen_text_runs(const VTermScreen *screen, int row, VTermTextRuns *runs)
+{
+  if(row < 0 || row >= screen->rows) return NULL;
+  int index = screen->order[row];
+  if(index >= VTERM_TRACKED_ROWS) return NULL;
+  const RowTail *tail = &screen->tail[index];
+  if(!tail->plain || !tail->used) return NULL;
+  const unsigned char *text = (const unsigned char *)(screen->buffer + index * screen->cols);
+  *runs = (VTermTextRuns){ .saved = text + runs_at(screen, tail), .count = tail->runs,
+      .ink = &tail->ink, .blank = &tail->blank, .used = tail->used,
+      .bytes = tail->plain, .reverse = screen->global_reverse };
+  return text;
+}
+
+int vterm_next_text_run(VTermTextRuns *runs, int cols, VTermScreenCell *style)
+{
+  if(runs->count) {
+    uint32_t end;
+    // Odd row widths can leave the templates unaligned.
+    memcpy(&end, runs->saved, sizeof end);
+    if(runs->bytes == 4) {
+      // A packed full cell may retain combining marks in its template.
+      uint32_t second;
+      memcpy(&second, runs->saved + sizeof end, sizeof second);
+      if(second) return 0;
+    }
+    vterm_history_pen(runs->saved + offsetof(ScreenCell, pen), runs->reverse, style);
+    runs->saved += sizeof(ScreenCell);
+    runs->count--;
+    return end;
+  }
+  if(runs->ink) {
+    vterm_history_pen(runs->ink, runs->reverse, style);
+    runs->ink = NULL;
+    return runs->used;
+  }
+  if(!runs->blank) return 0;
+  vterm_history_pen(runs->blank, runs->reverse, style);
+  runs->blank = NULL;
+  return cols;
 }
 
 int vterm_screen_blank_start(const VTermScreen *screen, int row)

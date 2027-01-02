@@ -405,7 +405,9 @@ fn interleaved_jobs_preserve_both_streams_and_offsets() {
                 };
                 let stream = &mut streams[id][i];
                 assert_eq!(e["offset"], stream.len());
-                stream.extend_from_slice(&data(&e));
+                let part = data(&e);
+                assert!((1..=16384).contains(&part.len()));
+                stream.extend_from_slice(&part);
             }
             "done" => {
                 assert_eq!(e["ok"], true);
@@ -1003,4 +1005,53 @@ fn queued_reads_preserve_ids_failures_and_dependencies() {
     assert!(wire.lines().any(|line| line
         == r#"{"event":"done","id":1,"ok":true,"reply":{"id":1,"results":[{"out":"[package]\n","status":0}]}}"#));
     assert_eq!(done[3]["error"], "dependency failed");
+}
+
+#[test]
+fn queued_events_precede_errors_and_cancellations_in_one_read() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for request in [
+        json!({"op":"run","id":1,"argv":["/bin/false"]}),
+        json!({"op":"run","id":2,"argv":["/bin/false"]}),
+        json!({"op":"run","id":2,"argv":["/bin/false"]}),
+        json!({"op":"cancel","id":1}),
+        json!({"op":"run","id":3,"argv":["/bin/false"]}),
+        json!({"op":"cancel","id":2}),
+        json!({"op":"cancel","id":3}),
+    ] {
+        writeln!(file, "{request}").unwrap();
+    }
+    let out = binary().stdin(file.reopen().unwrap()).output().unwrap();
+    assert!(out.status.success());
+    let events: Vec<_> = out
+        .stdout
+        .lines()
+        .skip(1)
+        .map(|s| {
+            let row: Value = serde_json::from_str(&s.unwrap()).unwrap();
+            json!([row["event"], row["id"]])
+        })
+        .collect();
+    assert_eq!(
+        json!(events),
+        json!([
+            ["queued", 1],
+            ["queued", 2],
+            ["error", 2],
+            ["done", 1],
+            ["queued", 3],
+            ["done", 2],
+            ["done", 3]
+        ])
+    );
+}
+
+#[test]
+fn version_does_not_start_a_session() {
+    let out = binary().arg("--version").output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert_eq!(
+        out.stdout,
+        concat!("jterm-jobs ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
 }

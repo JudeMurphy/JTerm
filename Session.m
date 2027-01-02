@@ -73,7 +73,8 @@ static size_t readPTY(int fd, char *bytes, Drain mode, ReadState *state, BOOL *e
         ssize_t n = read(fd,bytes+used,capacity-used);
         if (n > 0) {
             used += n;
-            if (mode == DrainAvailable) break;
+            // A short first read in brief mode is usually a prompt or a key echo.
+            if (mode == DrainAvailable || (mode == DrainBrief && used < 1024)) break;
             retries = 0;
             continue;
         }

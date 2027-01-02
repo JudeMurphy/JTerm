@@ -54,9 +54,10 @@ endef
 test-jobs: jobs
 	JTERM_JOBS="$(CURDIR)/.build/jterm-jobs" cargo test $(JOBS_FLAGS)
 
-.build/jterm-exec-%: Tools/Exec.rs Makefile rust-toolchain.toml
+.build/jterm-exec-%: Tools/Exec.rs Info.plist Makefile rust-toolchain.toml
 	mkdir -p .build
-	rustc $(RUSTFLAGS) -C strip=symbols --target $*-apple-darwin $< -o $@
+	version=$$(plutil -extract CFBundleShortVersionString raw Info.plist) && \
+	JTERM_VERSION="$$version" rustc $(RUSTFLAGS) -C strip=symbols --target $*-apple-darwin $< -o $@
 
 .build/jterm-exec: .build/jterm-exec-aarch64 .build/jterm-exec-x86_64
 	$(call publish_helper,$^)

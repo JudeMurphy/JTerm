@@ -1472,7 +1472,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     break;
 
   case 0x6d: // SGR - ECMA-48 8.3.117
-    vterm_state_setpen(state, args, argcount);
+#ifndef M4TERM_REFERENCE
+    // Most colored runs end in CSI m or CSI 0 m. Neither needs the full SGR loop.
+    if(argcount == 1 && (!args[0] || args[0] == CSI_ARG_MISSING))
+      vterm_state_resetpen(state);
+    else
+#endif
+      vterm_state_setpen(state, args, argcount);
     break;
 
   case LEADER('?', 0x6d): // DECSGR

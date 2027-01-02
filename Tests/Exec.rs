@@ -234,3 +234,14 @@ fn independent_concurrent_clients() {
         }
     });
 }
+
+#[test]
+fn version_does_not_require_a_program() {
+    let out = launcher().arg("--version").output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    let version = std::str::from_utf8(&out.stdout).unwrap().trim_end();
+    let number = version.strip_prefix("jterm-exec ").unwrap();
+    assert!(include_str!("../Info.plist").contains(&format!(
+        "<key>CFBundleShortVersionString</key><string>{number}</string>"
+    )));
+}

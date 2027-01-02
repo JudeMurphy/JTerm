@@ -299,7 +299,7 @@ static const struct interval fullwidth[] = {
 #include "fullwidth.inc"
 };
 
-INTERNAL int vterm_unicode_width(uint32_t codepoint)
+static int uncached_width(uint32_t codepoint)
 {
   if(bisearch(codepoint, fullwidth, sizeof(fullwidth) / sizeof(fullwidth[0]) - 1))
     return 2;
@@ -307,27 +307,58 @@ INTERNAL int vterm_unicode_width(uint32_t codepoint)
   return mk_wcwidth(codepoint);
 }
 
-INTERNAL int vterm_unicode_is_combining(uint32_t codepoint)
+// Keep uncached scripts on the original direct table lookup.
+static inline bool cached(uint32_t codepoint)
 {
-  return bisearch(codepoint, combining, sizeof(combining) / sizeof(struct interval) - 1);
+  return codepoint < 0x10000 || codepoint - 0x1f000 < 0x1000;
 }
 
-// Columns of a character that stands alone, 0 for all others. Remembers the
-// answer, since each one takes two binary searches.
-INTERNAL int vterm_unicode_columns(uint32_t codepoint)
+static int mark(uint32_t codepoint)
 {
-  // The first plane and the block with the emoji.
-  static uint8_t known[0x11000]; // Columns plus one.
-  uint32_t slot = codepoint - 0x1f000 < 0x1000 ? codepoint - 0xf000 : codepoint;
-  bool kept = codepoint < 0x10000 || slot != codepoint;
-  // Relaxed atomics: several terminals can parse at once and all store the same answer.
-  int found = kept ? __atomic_load_n(&known[slot], __ATOMIC_RELAXED) : 0;
-  if(found)
-    return found - 1;
-  int columns = vterm_unicode_is_combining(codepoint) ? 0 : vterm_unicode_width(codepoint);
+  return bisearch(codepoint, combining, sizeof(combining) / sizeof(combining[0]) - 1);
+}
+
+INTERNAL int vterm_unicode_is_combining(uint32_t codepoint)
+{
+  // Above C0 and C1, only combining characters have no standalone columns.
+  if(codepoint < 0x300)
+    return 0;
+  return cached(codepoint) ? !vterm_unicode_columns(codepoint) : mark(codepoint);
+}
+
+INTERNAL int vterm_unicode_width(uint32_t codepoint)
+{
+  if(codepoint < 0xa0 || !cached(codepoint))
+    return uncached_width(codepoint);
+  int columns = vterm_unicode_columns(codepoint);
+  // A few marks (e.g. U+302A) also occur in the fullwidth table.
+  return !columns && codepoint >= 0x1100 ? uncached_width(codepoint) : columns;
+}
+
+static __attribute__((noinline)) int resolve_columns(uint32_t codepoint, uint8_t *slot)
+{
+  int columns = mark(codepoint) ? 0 : uncached_width(codepoint);
   if(columns < 0)
     columns = 0;
-  if(kept)
-    __atomic_store_n(&known[slot], columns + 1, __ATOMIC_RELAXED);
+  if(slot)
+    __atomic_store_n(slot, columns + 1, __ATOMIC_RELAXED);
   return columns;
+}
+
+// Columns of a character that stands alone, 0 for all others.
+INTERNAL int vterm_unicode_columns(uint32_t codepoint)
+{
+  // Cache the first plane and the block with the emoji. Keep the binary
+  // searches out of the hot path so a hit needs no stack frame.
+  static uint8_t known[0x11000]; // Columns plus one.
+  uint8_t *slot;
+  if(codepoint < 0x10000)
+    slot = known + codepoint;
+  else if(codepoint - 0x1f000 < 0x1000)
+    slot = known + (codepoint - 0xf000);
+  else
+    return resolve_columns(codepoint, NULL);
+  // Relaxed atomics: several terminals can parse at once and all store the same answer.
+  int found = __atomic_load_n(slot, __ATOMIC_RELAXED);
+  return found ? found - 1 : resolve_columns(codepoint, slot);
 }

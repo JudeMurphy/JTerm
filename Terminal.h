@@ -52,3 +52,4 @@ uint32_t terminalRGB(Terminal *, VTermColor);
 const void *terminalRow(Terminal *t, int row, int *cols);
 Line *terminalHistoryLine(Terminal *t, int row);
 const unsigned char *terminalAsciiRow(Terminal *t, int row, int *used, VTermScreenCell *style);
+const unsigned char *terminalTextRuns(Terminal *t, int row, VTermTextRuns *runs);

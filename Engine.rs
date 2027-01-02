@@ -81,7 +81,29 @@ pub unsafe extern "C" fn ascii_run(data: *const u8, len: usize) -> usize {
     if len == 0 {
         return 0;
     }
-    ascii(unsafe { core::slice::from_raw_parts(data, len) })
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    // Long unbroken lines need one decision per 64 bytes. Pinpoint
+    // the first nonprintable byte with the ordinary short scanner.
+    #[cfg(target_arch = "aarch64")]
+    if len >= 256 {
+        use core::arch::aarch64::*;
+        let mut offset = 0;
+        for block in bytes.as_chunks::<64>().0 {
+            // SAFETY: the four vectors occupy exactly one complete block.
+            unsafe {
+                let v = vld1q_u8_x4(block.as_ptr());
+                let delta = |x| vsubq_u8(x, vdupq_n_u8(32));
+                let a = vmaxq_u8(delta(v.0), delta(v.1));
+                let b = vmaxq_u8(delta(v.2), delta(v.3));
+                if vmaxvq_u8(vmaxq_u8(a, b)) >= 95 {
+                    break;
+                }
+            }
+            offset += 64;
+        }
+        return offset + ascii(&bytes[offset..]);
+    }
+    ascii(bytes)
 }
 
 /// Return a mandatory leading scalar for stable pictographs and symbols.
@@ -634,6 +656,21 @@ pub unsafe extern "C" fn scan_rows(
         wrap,
     };
     let (mut count, mut last_text) = (0, 0);
+    // Complete plain rows need neither styling nor wrap state.
+    while count < 1024 {
+        let rest = &bytes[found.line..];
+        let n = ascii(&rest[..rest.len().min(cols + 2)]);
+        if n > cols || !rest[n..].starts_with(b"\r\n") {
+            break;
+        }
+        found.line += n + 2;
+        count += 1;
+        found.starts[count] = found.line;
+        if n > 0 {
+            last_text = count;
+        }
+    }
+    found.count = count;
     let mut prefix = Prefix::default();
     while count < 1024 {
         // A line that needs the full parser may already have some rows. They do not count.

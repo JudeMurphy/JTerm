@@ -25,9 +25,10 @@ static void init_utf8(VTermEncoding *enc, void *data_)
   data->bytes_total     = 0;
 }
 
+// Both counters are private to decode_text, disjoint from its decoder and buffers.
 static void decode_utf8(VTermEncoding *enc, void *data_,
-                        uint32_t cp[], int *cpi, int cplen,
-                        const char bytes[], size_t *pos, size_t bytelen)
+                        uint32_t cp[], int *restrict cpi, int cplen,
+                        const char bytes[], size_t *restrict pos, size_t bytelen)
 {
   struct UTF8DecoderData *data = data_;
 

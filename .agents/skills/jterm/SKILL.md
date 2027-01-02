@@ -1,11 +1,15 @@
 ---
 name: jterm
 description: Run several independent commands at the same time on macOS with jterm-jobs, each with its own output, time and exit code, without a window. Use it in place of "a & b & wait" and loops over slow commands. Also for the visible JTerm terminal when asked, and when asked to install, set up, update, check or remove JTerm, JBash or JUtils, in any wording.
+metadata:
+  version: "1.0.1"
 ---
 
 # JTerm
 
 `~/.local/bin/jterm-jobs` runs commands side by side. Results come back in the given order with an exit code each, and the call returns the first failure. Open no window unless the person asks for one.
+
+Use the shared JUtils MCP tool `jutils_read` for known project files. When an approved command needs live output, use `jterm-jobs` directly. Match each JSON event by ID, wait for `done`, and check the status. A `queued` event only confirms acceptance. Use `jterm-jobs --version` or `jterm-exec --version` to check a helper without starting a session.
 
 | You want to | Use | Instead of |
 | --- | --- | --- |

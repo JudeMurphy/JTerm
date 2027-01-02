@@ -1,4 +1,5 @@
 //! Installed JCore v1 ABI. A Core stays on its caller's thread, with one session per project.
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     ffi::{CStr, CString, OsStr, c_char, c_void},
@@ -229,7 +230,16 @@ impl Core {
         }
     }
 
-    pub fn read(&mut self, request: &Value) -> io::Result<Value> {
+    #[cfg(test)]
+    pub fn read(&mut self, request: Vec<u8>) -> io::Result<Value> {
+        self.decode(request, |bytes| serde_json::from_slice(bytes))
+    }
+
+    pub fn decode<T>(
+        &mut self,
+        request: Vec<u8>,
+        decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+    ) -> io::Result<T> {
         if let Self::Pending(uid, lookup) = self {
             let home = match lookup.take() {
                 Some(job) => job.join().ok().flatten(),
@@ -241,22 +251,26 @@ impl Core {
                 .unwrap_or(Self::Failed);
         }
         match self {
-            Self::Loaded(session) => session.read(request),
+            Self::Loaded(session) => session.read(request, decode),
             _ => Err(io::Error::other("JCore disabled")),
         }
     }
 }
 
 impl Session {
-    fn read(&mut self, request: &Value) -> io::Result<Value> {
-        let input = CString::new(serde_json::to_vec(request)?)?;
+    fn read<T>(
+        &mut self,
+        request: Vec<u8>,
+        decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+    ) -> io::Result<T> {
+        let input = CString::new(request)?;
         // SAFETY: Exclusive access to the live session, one free for each response.
         unsafe {
             let out = (self.read)(self.session, input.as_ptr());
             if out.is_null() {
                 return Err(io::Error::other("JCore read failed"));
             }
-            let answer = serde_json::from_slice(CStr::from_ptr(out).to_bytes());
+            let answer = decode(CStr::from_ptr(out).to_bytes());
             (self.free)(out);
             Ok(answer?)
         }
@@ -370,7 +384,7 @@ mod tests {
         let mut incompatible = pending();
         assert!(!marker.exists());
         for _ in 0..2 {
-            assert!(incompatible.read(&Value::Null).is_err());
+            assert!(incompatible.read(b"null".to_vec()).is_err());
         }
         assert_eq!(fs::read(&marker).unwrap(), b"L");
         let error = Core::discover(Some(&file)).err().unwrap();
@@ -380,11 +394,11 @@ mod tests {
         fs::remove_file(&marker).unwrap();
         let mut core = pending();
         assert!(!marker.exists(), "loaded before first read");
-        assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
+        assert_eq!(core.read(b"null".to_vec()).unwrap(), Value::Bool(true));
         let bad = home.join("bad");
         fs::write(&bad, b"invalid").unwrap();
         fs::rename(bad, file).unwrap();
-        assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
+        assert_eq!(core.read(b"null".to_vec()).unwrap(), Value::Bool(true));
         assert_eq!(fs::read(marker).unwrap(), b"L");
         drop(core);
         assert!(Core::installed(&home, uid).is_none());

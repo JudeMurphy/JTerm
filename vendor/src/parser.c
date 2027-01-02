@@ -114,38 +114,49 @@ static void string_fragment(VTerm *vt, const char *str, size_t len, bool final)
 static size_t plain_csi(VTerm *vt, const char *bytes, size_t len)
 {
   long *args = vt->parser.v.csi.args;
+  // Erase and cursor commands often have no parameters.
+  if(bytes[0] >= 0x40 && bytes[0] <= 0x7e) {
+    args[0] = CSI_ARG_MISSING;
+    vt->parser.v.csi.argi = 1;
+    vt->parser.v.csi.leaderlen = 0;
+    vt->parser.in_esc = false;
+    do_csi(vt, bytes[0]);
+    return 1;
+  }
+
   int argi = 0;
-  long arg = CSI_ARG_MISSING;
   size_t leader = bytes[0] >= 0x3c && bytes[0] <= 0x3f;
 
-  for(size_t i = leader; i < len; i++) {
-    unsigned char c = bytes[i];
-    if(c >= 0x30 && c <= 0x39) {
-      if(arg == CSI_ARG_MISSING)
-        arg = 0;
-      if(arg < 100000)
-        arg = arg * 10 + c - 0x30;
-    }
-    else if(c == 0x3b && argi < CSI_ARGS_MAX - 1) {
-      args[argi++] = arg;
-      arg = CSI_ARG_MISSING;
-    }
-    else if(c >= 0x40 && c <= 0x7e) {
-      args[argi++] = arg;
-      vt->parser.v.csi.argi = argi;
-      vt->parser.v.csi.leaderlen = leader;
-      if(leader) {
-        vt->parser.v.csi.leader[0] = bytes[0];
-        vt->parser.v.csi.leader[1] = 0;
+  size_t i = leader;
+  unsigned char c;
+  do {
+    if(i == len) return 0;
+    c = bytes[i++];
+    long arg = CSI_ARG_MISSING;
+    if(c >= '0' && c <= '9') {
+      arg = c - '0';
+      if(i == len) return 0;
+      c = bytes[i++];
+      while(c >= '0' && c <= '9') {
+        if(arg < 100000)
+          arg = arg * 10 + c - '0';
+        if(i == len) return 0;
+        c = bytes[i++];
       }
-      vt->parser.in_esc = false;
-      do_csi(vt, c);
-      return i + 1;
     }
-    else
-      return 0;
+    args[argi++] = arg;
+  } while(c == ';' && argi < CSI_ARGS_MAX);
+
+  if(c < 0x40 || c > 0x7e) return 0;
+  vt->parser.v.csi.argi = argi;
+  vt->parser.v.csi.leaderlen = leader;
+  if(leader) {
+    vt->parser.v.csi.leader[0] = bytes[0];
+    vt->parser.v.csi.leader[1] = 0;
   }
-  return 0;
+  vt->parser.in_esc = false;
+  do_csi(vt, c);
+  return i;
 }
 #endif
 

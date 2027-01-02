@@ -554,6 +554,18 @@ typedef struct {
 const void *vterm_screen_row(const VTermScreen *screen, int row);
 // Borrow a uniform ASCII prefix and its style until the next screen operation.
 const unsigned char *vterm_screen_ascii_row(const VTermScreen *screen, int row, int *used, VTermScreenCell *style);
+// Borrowed until the next screen or history operation. Each column has
+// 1, 2 or 4 bytes, with all bits set for the second half of a wide glyph.
+// Finished runs precede the active ink and any blank suffix.
+typedef struct {
+  const unsigned char *saved;
+  const void *ink, *blank;
+  int count, used, bytes;
+  bool reverse;
+} VTermTextRuns;
+const unsigned char *vterm_screen_text_runs(const VTermScreen *, int row, VTermTextRuns *);
+// Exclusive end column, or zero if the run requires full cells.
+int vterm_next_text_run(VTermTextRuns *, int cols, VTermScreenCell *style);
 enum { VTERM_TRACKED_ROWS = 128 };
 // Nonzero while the same physical row has the same contents and palette. Zero disables reuse.
 uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical);
