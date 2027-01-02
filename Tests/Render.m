@@ -261,10 +261,18 @@ int main(void) { @autoreleasepool {
     terminalFeed(&unicode,bulk,length);
     assert(terminalHistoryLine(&unicode,-10)->encoded);
     assert(!compareFrame(renderer,full,&unicode,10,NO));
-    // A combining mark in a saved template must still reach the shaper.
-    const char accented[] = "e\xCC\x81 and 界\r\n";
+    // Another page can reuse the shaped glyphs, including adjacent cells
+    // with the same marks on different base characters.
+    const char accented[] = "e\xCC\x81" "a\xCC\x81 \033[1me\xCC\x81\xCC\x82\033[m 界\r\n";
     for (int i=0; i<12; i++) terminalFeed(&unicode,accented,sizeof accented-1);
-    assert(compareFrame(renderer,full,&unicode,4,NO));
+    compareFrame(renderer,full,&unicode,4,NO);
+    assert(!compareSelection(renderer,full,&unicode,8,NO,NSMakeRange((HistoryLimit-8)*10+1,24)));
+    // Overwriting an accent can leave the trailing half of a wide glyph
+    // in a one-cell run. It must show the leading half's style and selection.
+    const char halves[] = "xe\314\201\r界\033[34mZ\033[m\r\n";
+    for (int i=0; i<12; i++) terminalFeed(&unicode,halves,sizeof halves-1);
+    compareFrame(renderer,full,&unicode,4,NO);
+    assert(!compareSelection(renderer,full,&unicode,8,NO,NSMakeRange((HistoryLimit-8)*10+1,20)));
     terminalFree(&unicode);
 
     Terminal saved;

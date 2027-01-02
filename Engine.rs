@@ -404,6 +404,28 @@ fn text_run(bytes: &[u8], cols: usize, wrap: bool) -> usize {
     ascii(if wrap { bytes } else { &bytes[..bytes.len().min(cols + 1)] })
 }
 
+// Common style and UTF-8 labels fit in two overlapping fixed-size loads.
+// Compare every byte, including resets, without reading past either slice.
+#[inline]
+fn same_prefix(bytes: &[u8], prefix: &[u8]) -> bool {
+    let n = prefix.len();
+    let Some(head) = bytes.get(..n) else { return false };
+    macro_rules! ends {
+        ($word:ty) => {{
+            let first = |s: &[u8]| <$word>::from_ne_bytes(*s.first_chunk().unwrap());
+            let last = |s: &[u8]| <$word>::from_ne_bytes(*s.last_chunk().unwrap());
+            (first(head) == first(prefix)) & (last(head) == last(prefix))
+        }};
+    }
+    match n {
+        16..=32 => ends!(u128),
+        8..=15 => ends!(u64),
+        4..=7 => ends!(u32),
+        2..=3 => ends!(u16),
+        _ => head == prefix,
+    }
+}
+
 // Accept only complete lines whose rows are self-contained. Anything ambiguous stays with libvterm.
 fn simple_line<'a>(
     bytes: &'a [u8],
@@ -413,7 +435,7 @@ fn simple_line<'a>(
 ) -> Option<usize> {
     let mut style_bytes = 0;
     let mut i = 0;
-    if !prefix.bytes.is_empty() && bytes.starts_with(prefix.bytes) {
+    if !prefix.bytes.is_empty() && same_prefix(bytes, prefix.bytes) {
         i = prefix.bytes.len();
         style_bytes = prefix.styles;
     }
@@ -656,6 +678,45 @@ pub unsafe extern "C" fn scan_rows(
         wrap,
     };
     let (mut count, mut last_text) = (0, 0);
+    // Classify a whole block independently of where its lines start. Each
+    // even/odd pair occupies a nibble, with one bit per byte after masking.
+    #[cfg(target_arch = "aarch64")]
+    'blocks: for (i, block) in bytes.as_chunks::<32>().0.iter().enumerate() {
+        use core::arch::aarch64::*;
+        let base = i * 32;
+        // SAFETY: the interleaved load fits exactly in the complete block.
+        let mut stops = unsafe {
+            let v = vld2q_u8(block.as_ptr());
+            let bad = |b| vcgtq_u8(vsubq_u8(b, vdupq_n_u8(32)), vdupq_n_u8(94));
+            let pairs = vbslq_u8(vdupq_n_u8(0x33), bad(v.0), bad(v.1));
+            let bits = vshrn_n_u16::<4>(vreinterpretq_u16_u8(pairs));
+            vget_lane_u64::<0>(vreinterpret_u64_u8(bits)) & 0x5555_5555_5555_5555
+        };
+        // A CR in the last lane already consumed the following LF.
+        if found.line > base {
+            stops &= !1;
+        }
+        while stops != 0 {
+            let at = base + stops.trailing_zeros() as usize / 2;
+            if at - found.line > cols || !bytes[at..].starts_with(b"\r\n") {
+                break 'blocks;
+            }
+            count += 1;
+            if at > found.line {
+                last_text = count;
+            }
+            found.line = at + 2;
+            found.starts[count] = found.line;
+            if count == 1024 {
+                break 'blocks;
+            }
+            stops &= stops - 1;
+            stops &= stops.wrapping_sub(1);
+        }
+        if base + 32 > found.line + cols {
+            break;
+        }
+    }
     // Complete plain rows need neither styling nor wrap state.
     while count < 1024 {
         let rest = &bytes[found.line..];

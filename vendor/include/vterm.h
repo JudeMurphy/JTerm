@@ -566,6 +566,8 @@ typedef struct {
 const unsigned char *vterm_screen_text_runs(const VTermScreen *, int row, VTermTextRuns *);
 // Exclusive end column, or zero if the run requires full cells.
 int vterm_next_text_run(VTermTextRuns *, int cols, VTermScreenCell *style);
+// After a zero return, try a run with combining marks in style->chars[1..].
+int vterm_next_marked_run(VTermTextRuns *, VTermScreenCell *style);
 enum { VTERM_TRACKED_ROWS = 128 };
 // Nonzero while the same physical row has the same contents and palette. Zero disables reuse.
 uint64_t vterm_screen_row_stamp(VTermScreen *screen, int row, int *physical);

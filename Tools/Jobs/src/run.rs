@@ -139,6 +139,10 @@ impl Capture {
         let body = kept.strip_suffix(b"\n").unwrap_or(kept);
         let start = if count == 0 {
             kept.len()
+        } else if count <= 64 {
+            // Long records pay for vector searches. For large line counts
+            // keep one scalar pass over potentially dense output.
+            memchr::memrchr_iter(b'\n', body).nth(count - 1)? + 1
         } else {
             let mut ends = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n');
             ends.nth(count - 1)?.0 + 1
@@ -173,13 +177,10 @@ impl Capture {
         self.tail
             .drain(..self.tail.len().saturating_sub(limit - limit / 4));
         // Cut at line ends where there are any.
-        if let Some(i) = self.head.iter().rposition(|b| *b == b'\n') {
+        if let Some(i) = memchr::memrchr(b'\n', &self.head) {
             self.head.truncate(i + 1);
         }
-        if let Some(i) = self.tail[..self.tail.len().saturating_sub(1)]
-            .iter()
-            .position(|b| *b == b'\n')
-        {
+        if let Some(i) = memchr::memchr(b'\n', &self.tail[..self.tail.len().saturating_sub(1)]) {
             self.tail.drain(..=i);
         }
         let gone = self.total - self.head.len() - self.tail.len();
@@ -420,5 +421,29 @@ fn large_reads_keep_the_exact_suffix_without_growing_for_the_whole_read() {
         capture.add(&bytes, 1000, 1, &mut root);
         assert_eq!(capture.tail, old);
         assert!(capture.tail.capacity() < 65536);
+    }
+}
+
+#[test]
+fn long_tail_keeps_binary_records_and_the_final_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    for count in [1, 64, 65] {
+        for end in [b"".as_slice(), b"\n"] {
+            let mut capture = Capture::default();
+            let mut root = Some(dir.path().to_owned());
+            let mut data = b"first\n".to_vec();
+            let mut records = b"x\n".repeat(count - 1);
+            records.extend([0xff; 65537]);
+            records.extend(end);
+            data.extend(&records);
+            capture.add(&data, 0, 1, &mut root);
+            let id = (count * 2 + end.len()) as u32;
+            let output = capture.last(count, 0, id, &mut root).unwrap();
+            assert_eq!(output.splitn(2, |b| *b == b'\n').nth(1).unwrap(), records);
+            assert_eq!(
+                std::fs::read(dir.path().join(format!("{id}.log"))).unwrap(),
+                data
+            );
+        }
     }
 }

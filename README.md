@@ -8,11 +8,11 @@ A terminal is the window where you type commands to your computer. JTerm is a ne
 
 [Get the app](#get-the-mac-app) · [Get the agent tools](#get-the-agent-tools) · [All benchmarks](bench/results.md)
 
-## What’s new in 1.0.1
+## What’s new in 1.0.2
 
-JTerm now stores just the used text and styles for short colored rows in scrollback. On an Apple M4, preparing a 164 × 48 styled page took 2.64 µs, down from 4.30 µs before this change. It won all 16 alternating pairs. The measurement ends before frame presentation.
+JTerm now avoids repeated writes while a program is too busy to read input. On an Apple M4, sending 8,192 individual characters to a stalled terminal took 1.62 ms, down from 4.38 ms before this change across 160 paired trials. Single sends took about the same time.
 
-Check both helpers with `jterm-jobs --version` and `jterm-exec --version`. For project reads, use the [shared JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code). Run independent commands through `jterm-jobs` with separate approval.
+Check both helpers with `jterm-jobs --version` and `jterm-exec --version`. For project reads, use the [shared JUtils 1.0.2 MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code). Run independent commands through `jterm-jobs` with separate approval.
 
 ## Why use it?
 

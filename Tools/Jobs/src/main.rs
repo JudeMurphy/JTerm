@@ -37,6 +37,7 @@ static FIND: extern "C" fn() = {
     find
 };
 
+const BATCH: usize = 4;
 const FRAME: usize = 64 * 1024;
 const CHUNK: usize = 16 * 1024;
 const STREAMS: [&str; 2] = ["stdout", "stderr"];
@@ -166,14 +167,150 @@ fn escape_mask(block: &[u8]) -> u64 {
     mask & 0x1111_1111_1111_1111
 }
 
+#[cfg(target_arch = "aarch64")]
+fn dense_prefix(frame: &mut Vec<u8>, bytes: &[u8]) -> usize {
+    use std::arch::aarch64::*;
+    // Each bit selects the backslash before the corresponding byte.
+    static SHUFFLE: [[u8; 16]; 256] = {
+        let mut table = [[0; 16]; 256];
+        let mut mask = 0;
+        while mask < 256 {
+            let mut n = 0;
+            let mut i = 0;
+            while i < 8 {
+                if mask >> i & 1 != 0 {
+                    table[mask][n] = 2 * i;
+                    n += 1;
+                }
+                table[mask][n] = 2 * i + 1;
+                n += 1;
+                i += 1;
+            }
+            mask += 1;
+        }
+        table
+    };
+    let mut used = 0;
+    // Each half block emits 8..16 bytes. A full-width store always fits
+    // in the worst-case space for the remaining input.
+    // Allow for wider IDs and offsets on later frames in the same buffer.
+    frame.reserve((bytes.len() * 2).saturating_add(128usize.saturating_sub(frame.len())));
+    let mut end = frame.len();
+    // SAFETY: NEON is standard on Apple Silicon. Each load has 16 valid
+    // bytes and both shuffle indices are eight-bit masks. The stores
+    // initialize every byte through end before updating the Vec length.
+    unsafe {
+        let weights = vld1q_u8([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        let codes = vld1q_u8(b"\0\0\0\0\0\0\0\0btn\0fr\0\0".as_ptr());
+        let slash = vdupq_n_u8(b'\\');
+        for block in bytes.chunks_exact(16) {
+            let v = vld1q_u8(block.as_ptr());
+            let control = vcltq_u8(v, vdupq_n_u8(32));
+            let mapped = vbslq_u8(control, vqtbl1q_u8(codes, v), v);
+            // Leave six-byte escapes to the general path.
+            if vminvq_u8(mapped) == 0 {
+                break;
+            }
+            let special = vorrq_u8(
+                control,
+                vorrq_u8(vceqq_u8(v, slash), vceqq_u8(v, vdupq_n_u8(b'"'))),
+            );
+            let bits = vandq_u8(special, weights);
+            for (mask, pairs) in [
+                (vaddv_u8(vget_low_u8(bits)), vzip1q_u8(slash, mapped)),
+                (vaddv_u8(vget_high_u8(bits)), vzip2q_u8(slash, mapped)),
+            ] {
+                let indices = vld1q_u8(SHUFFLE[mask as usize].as_ptr());
+                vst1q_u8(frame.as_mut_ptr().add(end), vqtbl1q_u8(pairs, indices));
+                end += 8 + mask.count_ones() as usize;
+            }
+            used += 16;
+        }
+        frame.set_len(end);
+    }
+    used
+}
+
+#[test]
+fn dense_json_matches_serde() {
+    let mut frame = Vec::new();
+    // Split a UTF-8 character between the vector prefix and the fallback.
+    let text = "\"".repeat(79) + "東\x01京都\n";
+    quoted(&mut frame, &text).unwrap();
+    assert_eq!(frame, serde_json::to_vec(&text).unwrap());
+    for mask in 0..256 {
+        let mut bytes = vec![b'"'; 64];
+        for i in 0..32 {
+            bytes.push(if mask & (1 << (i % 8)) == 0 {
+                b'x'
+            } else {
+                b"\x08\t\n\x0c\r\\\""[i % 7]
+            });
+        }
+        bytes.extend(0..32);
+        for end in 80..=bytes.len() {
+            let text = std::str::from_utf8(&bytes[..end]).unwrap();
+            frame.clear();
+            quoted(&mut frame, text).unwrap();
+            assert_eq!(frame, serde_json::to_vec(text).unwrap());
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn dense_lines(bytes: &[u8]) -> bool {
+    // ANSI escapes require six output bytes. The vector encoder stops at them.
+    // A lone escape at the start of a long line is a poor predictor.
+    // Three escapes per 128 bytes pay for the vector expansion.
+    let mut count = 0;
+    for block in bytes[..bytes.len().min(128)].chunks_exact(16) {
+        let mask = escape_mask(block);
+        if mask != 0 && block[mask.trailing_zeros() as usize / 4] == 0x1b {
+            return false;
+        }
+        count += mask.count_ones();
+    }
+    count >= 3
+}
+
 fn quoted(frame: &mut Vec<u8>, text: &str) -> io::Result<()> {
     #[cfg(target_arch = "aarch64")]
     if text.len() >= 64 {
-        use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
+        // One fixed-width copy per escape. Only the first 2 or 6 bytes
+        // belong to the output. Byte 7 records that length.
+        static ESCAPES: [[u8; 8]; 128] = {
+            let hex = b"0123456789abcdef";
+            let mut table = [[0; 8]; 128];
+            let mut i = 0;
+            while i < table.len() {
+                let byte = i as u8;
+                let short = match byte {
+                    b'"' | b'\\' => byte,
+                    b'\n' => b'n',
+                    b'\t' => b't',
+                    b'\r' => b'r',
+                    8 => b'b',
+                    12 => b'f',
+                    _ => 0,
+                };
+                table[i] = if short == 0 {
+                    [b'\\', b'u', b'0', b'0', hex[i >> 4], hex[i & 15], 0, 6]
+                } else {
+                    [b'\\', short, 0, 0, 0, 0, 0, 2]
+                };
+                i += 1;
+            }
+            table
+        };
         frame.push(b'"');
         let bytes = text.as_bytes();
-        let mut start = 0;
-        for i in (0..bytes.len()).step_by(16) {
+        let mut start = if dense_lines(bytes) {
+            dense_prefix(frame, bytes)
+        } else {
+            0
+        };
+        for i in (start..bytes.len()).step_by(16) {
             // Overlap the final block and ignore escapes already emitted.
             let base = i.min(bytes.len() - 16);
             let mut mask = escape_mask(&bytes[base..]);
@@ -194,17 +331,10 @@ fn quoted(frame: &mut Vec<u8>, text: &str) -> io::Result<()> {
                         frame.extend_from_slice(&bytes[start..at]);
                     }
                 }
-                let escape = match bytes[at] {
-                    b'"' => CharEscape::Quote,
-                    b'\\' => CharEscape::ReverseSolidus,
-                    b'\n' => CharEscape::LineFeed,
-                    b'\t' => CharEscape::Tab,
-                    b'\r' => CharEscape::CarriageReturn,
-                    8 => CharEscape::Backspace,
-                    12 => CharEscape::FormFeed,
-                    b => CharEscape::AsciiControl(b),
-                };
-                CompactFormatter.write_char_escape(frame, escape)?;
+                let escape = &ESCAPES[bytes[at] as usize];
+                let end = frame.len() + escape[7] as usize;
+                frame.extend_from_slice(escape);
+                frame.truncate(end);
                 start = at + 1;
             }
         }
@@ -213,6 +343,38 @@ fn quoted(frame: &mut Vec<u8>, text: &str) -> io::Result<()> {
         return Ok(());
     }
     Ok(serde_json::to_writer(frame, text)?)
+}
+
+#[test]
+fn quoted_lines_match_serde_across_probe_boundaries() {
+    let mut frame = Vec::new();
+    for width in [15, 16, 17, 30, 42, 43, 63, 64, 65, 127, 128, 129] {
+        for tail in ["\n", "\t", "\\", "\"", "\x1b[0m", "\0", "東京\r\n"] {
+            let text = ("x".repeat(width) + tail).repeat(8);
+            for start in 0..16 {
+                let slice = &text[start..];
+                frame.clear();
+                quoted(&mut frame, slice).unwrap();
+                assert_eq!(frame, serde_json::to_vec(slice).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn consecutive_escapes_keep_exact_lengths_in_reused_frames() {
+    let mut frame = Vec::new();
+    for byte in (0..32).chain([b'"', b'\\']) {
+        for width in [63, 64, 65, CHUNK - 1, CHUNK] {
+            let mut text = "x".repeat(width - 3);
+            text.push('\0');
+            text.push(byte as char);
+            text.push(byte as char);
+            let start = frame.len();
+            quoted(&mut frame, &text).unwrap();
+            assert_eq!(&frame[start..], serde_json::to_vec(&text).unwrap());
+        }
+    }
 }
 
 #[test]
@@ -545,15 +707,88 @@ fn plain_row(row: &Value) -> Option<(&'static str, &str, u64)> {
 enum ReadReply {
     #[cfg(target_arch = "aarch64")]
     Frame(Vec<u8>),
+    #[cfg(target_arch = "aarch64")]
+    Sent(io::Result<()>),
     Parsed(Value),
+}
+
+// JCore keeps the reply live until decode returns. Submit it between the
+// header and newline in one syscall instead of copying it into a second Vec.
+#[cfg(target_arch = "aarch64")]
+fn send_reply(id: u32, bytes: &[u8]) -> io::Result<()> {
+    // The fixed envelope and ten decimal digits of a u32 fit in 64 bytes.
+    let mut header = [0; 64];
+    let mut rest = &mut header[..];
+    write!(rest, r#"{{"event":"done","id":{id},"ok":true,"reply":"#)?;
+    let used = 64 - rest.len();
+    send_parts([&header[..used], bytes, b"}\n"])
+}
+
+#[cfg(target_arch = "aarch64")]
+fn send_parts<const N: usize>(parts: [&[u8]; N]) -> io::Result<()> {
+    let vectors = parts.map(|p| libc::iovec {
+        iov_base: p.as_ptr().cast_mut().cast(),
+        iov_len: p.len(),
+    });
+    if queue::stopping() {
+        return Err(io::Error::other("interrupted"));
+    }
+    // SAFETY: writev reads only these live slices and retains nothing.
+    let n = unsafe { libc::writev(1, vectors.as_ptr(), vectors.len() as _) };
+    if n == 0 {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+    finish_reply(parts, n.max(0) as usize, write_all)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn finish_reply<const N: usize>(
+    parts: [&[u8]; N],
+    mut sent: usize,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    for part in parts {
+        if sent < part.len() {
+            write(&part[sent..])?;
+        }
+        sent = sent.saturating_sub(part.len());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn short_write_resumes_in_each_part_of_a_reply() {
+    let parts: [&[u8]; 3] = [b"header", b"large reply", b"}\n"];
+    let all = parts.concat();
+    for sent in 0..=all.len() {
+        let mut buf = all[..sent].to_vec();
+        finish_reply(parts, sent, |p| {
+            buf.extend_from_slice(p);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(buf, all);
+    }
+    assert!(finish_reply(parts, 1, |_| Err(io::ErrorKind::BrokenPipe.into())).is_err());
 }
 
 fn decode_reply(_id: u32, _reads: &Value, bytes: &[u8]) -> serde_json::Result<ReadReply> {
     #[cfg(target_arch = "aarch64")]
-    if let Some(rows) = _reads.as_array()
-        && let Some(frame) = success_frame(_id, bytes, rows.len())
-    {
-        return Ok(ReadReply::Frame(frame));
+    if let Some(rows) = _reads.as_array() {
+        if bytes.len() >= CHUNK {
+            if success_rows(_id, bytes, rows.len(), |_, _| Some(())).is_some() {
+                return Ok(ReadReply::Sent(send_reply(_id, bytes)));
+            }
+        } else if let Some(frame) = success_frame(_id, bytes, rows.len()) {
+            return Ok(ReadReply::Frame(frame));
+        }
     }
     serde_json::from_slice(bytes).map(ReadReply::Parsed)
 }
@@ -561,11 +796,73 @@ fn decode_reply(_id: u32, _reads: &Value, bytes: &[u8]) -> serde_json::Result<Re
 // Only forward an exact, canonical success envelope. Validate the string
 // before embedding it in JSONL. Leave extensions and noncanonical escapes to serde.
 #[cfg(target_arch = "aarch64")]
+fn short_escapes<const PAIRS: bool>(text: &[u8]) -> usize {
+    use std::arch::aarch64::*;
+    let mut used = 0;
+    // SAFETY: NEON is standard on Apple Silicon. Every load covers a full block.
+    unsafe {
+        let mut previous = vdupq_n_u8(0);
+        for block in text[..text.len() - 16].chunks_exact(16) {
+            let v = vld1q_u8(block.as_ptr());
+            let slash = vceqq_u8(v, vdupq_n_u8(b'\\'));
+            // A doubled backslash quotes only its second byte. Leave longer
+            // runs to the scalar loop, including runs crossing a block boundary.
+            let prev = vextq_u8::<15>(previous, slash);
+            let pair = if PAIRS {
+                vandq_u8(prev, vextq_u8::<14>(previous, slash))
+            } else {
+                vdupq_n_u8(0)
+            };
+            let quoted = vbicq_u8(prev, pair);
+            let quote = vceqq_u8(v, vdupq_n_u8(b'"'));
+            let simple = vorrq_u8(
+                vceqq_u8(v, vdupq_n_u8(b'n')),
+                vorrq_u8(vceqq_u8(v, vdupq_n_u8(b't')), vceqq_u8(v, vdupq_n_u8(b'r'))),
+            );
+            let bad = vorrq_u8(
+                vorrq_u8(vcltq_u8(v, vdupq_n_u8(32)), vandq_u8(pair, slash)),
+                vorrq_u8(
+                    vbicq_u8(quote, quoted),
+                    vbicq_u8(
+                        quoted,
+                        vorrq_u8(
+                            if PAIRS { slash } else { vdupq_n_u8(0) },
+                            vorrq_u8(quote, simple),
+                        ),
+                    ),
+                ),
+            );
+            if vmaxvq_u8(bad) != 0 {
+                break;
+            }
+            previous = slash;
+            used += 16;
+        }
+    }
+    used - usize::from(used != 0 && text[used - 1] == b'\\' && (!PAIRS || text[used - 2] != b'\\'))
+}
+
+#[cfg(target_arch = "aarch64")]
 fn string_end(text: &[u8]) -> Option<usize> {
     // A closing quote plus the row suffix may leave fewer than 16 bytes.
     if text.len() < 16 {
         return text.starts_with(b"\"").then_some(0);
     }
+    let prefix = if text.len() >= 256
+        && escape_mask(text).count_ones() + escape_mask(&text[16..]).count_ones() >= 4
+    {
+        // Keep ordinary JSON on the smaller loop. Retry only the unverified
+        // suffix when an escaped path interrupts a long string.
+        let first = short_escapes::<false>(text);
+        if text.len() - first >= 64 {
+            first + short_escapes::<true>(&text[first..])
+        } else {
+            first
+        }
+    } else {
+        0
+    };
+    let text = &text[prefix..];
     let mut checked = 0;
     for i in (0..text.len()).step_by(16) {
         let base = i.min(text.len() - 16);
@@ -577,15 +874,20 @@ fn string_end(text: &[u8]) -> Option<usize> {
                 continue;
             }
             if text[at] == b'"' {
-                return Some(at);
+                return Some(prefix + at);
             }
             if text[at] != b'\\' {
                 return None;
             }
             checked = match text.get(at + 1)? {
                 b'"' | b'\\' | b'n' | b'r' | b't' | b'b' | b'f' => at + 2,
-                // ANSI color sequences start with a JSON-escaped ESC.
-                b'u' if text[at + 1..].starts_with(b"u001b") => at + 6,
+                // Only lowercase control escapes without a shorter JSON spelling.
+                // This covers NUL-separated paths and ANSI sequences.
+                b'u' => match text.get(at + 2..at + 6)? {
+                    [b'0', b'0', b'0', b'0'..=b'7' | b'b' | b'e' | b'f']
+                    | [b'0', b'0', b'1', b'0'..=b'9' | b'a'..=b'f'] => at + 6,
+                    _ => return None,
+                },
                 _ => return None,
             };
         }
@@ -593,17 +895,54 @@ fn string_end(text: &[u8]) -> Option<usize> {
     None
 }
 
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn dense_strings_validate_across_blocks() {
+    for padding in 0..32 {
+        let head = format!("{}{}", r#"\n\"\t\r"#.repeat(40), "x".repeat(padding));
+        for tail in [r#"\""#, r#"\\"#, r#"\\\""#, r#"\u001b"#, r#"\n"#, "東京"] {
+            let value = format!("{head}{tail}{}", "x".repeat(32));
+            let bytes = format!("{value}\" trailing bytes here");
+            assert_eq!(string_end(bytes.as_bytes()), Some(value.len()));
+        }
+        for bad in ["\n", "\0", r#"\z"#, r#"\u00ff"#, r#"\/"#] {
+            let bytes = format!("{head}{bad}{}\" trailing bytes here", "x".repeat(32));
+            assert_eq!(string_end(bytes.as_bytes()), None);
+        }
+        let end = format!("{head}\\\\\" trailing bytes here");
+        assert_eq!(string_end(end.as_bytes()), Some(head.len() + 2));
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn escaped_paths_do_not_hide_closing_quotes() {
+    for pad in 0..32 {
+        let path = format!("{}{}", r#"lib\\src\\file\n"#.repeat(32), "x".repeat(pad));
+        for count in 1..=35 {
+            let end = format!("{path}{}\"more\" trailing bytes here", "\\".repeat(count));
+            let want = path.len() + count + if count % 2 == 1 { 5 } else { 0 };
+            assert_eq!(string_end(end.as_bytes()), Some(want));
+        }
+        assert!(short_escapes::<true>(path.as_bytes()) >= path.len() - 32);
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
-fn success_rows(
+fn success_rows<'a>(
     id: u32,
-    bytes: &[u8],
+    bytes: &'a [u8],
     rows: usize,
-    mut visit: impl FnMut(usize, &[u8]) -> Option<()>,
+    mut visit: impl FnMut(usize, &'a [u8]) -> Option<()>,
 ) -> Option<()> {
     simdutf8::basic::from_utf8(bytes).ok()?;
+    let mut digits = [0; 10];
+    let mut out = &mut digits[..];
+    write!(out, "{id}").ok()?;
+    let used = 10 - out.len();
     let mut rest = bytes
         .strip_prefix(br#"{"id":"#)?
-        .strip_prefix(id.to_string().as_bytes())?
+        .strip_prefix(&digits[..used])?
         .strip_prefix(br#","results":["#)?;
     for i in 0..rows {
         if i != 0 {
@@ -623,24 +962,31 @@ fn success_rows(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn batch_frame(bytes: &[u8], ids: &[u32]) -> Option<Vec<u8>> {
-    // Keep all frames private until even the last row has validated.
-    let mut frame = Vec::with_capacity(bytes.len() + 96 * ids.len());
+fn batch_parts<'a>(
+    bytes: &'a [u8],
+    ids: &[u32],
+    headers: &'a mut [[u8; 96]; BATCH],
+) -> Option<[&'a [u8]; BATCH * 3]> {
+    // Validate even the last row before writing anything. Unused slots
+    // stay empty for batches shorter than four.
+    let mut parts: [&[u8]; BATCH * 3] = [&[]; BATCH * 3];
+    let mut headers = headers.iter_mut();
     success_rows(0, bytes, ids.len(), |i, row| {
         let id = ids[i];
-        if i != 0 {
-            frame.push(b'\n');
-        }
+        let header = headers.next()?;
+        let mut out = &mut header[..];
         write!(
-            frame,
+            out,
             r#"{{"event":"done","id":{id},"ok":true,"reply":{{"id":{id},"results":["#
         )
         .ok()?;
-        frame.extend_from_slice(row);
-        frame.extend_from_slice(b"]}}");
+        let used = 96 - out.len();
+        parts[i * 3] = &header[..used];
+        parts[i * 3 + 1] = row;
+        parts[i * 3 + 2] = b"]}}\n";
         Some(())
     })?;
-    Some(frame)
+    Some(parts)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -674,12 +1020,39 @@ fn single_reply_requires_a_complete_canonical_string() {
             }
         }
     }
-    for tail in ["\\", "\\u0000", "\\/", "\\z", "\",\"other\":\""] {
+    for tail in [
+        "\\",
+        "\\u000a",
+        "\\u001B",
+        "\\u0020",
+        "\\u00ff",
+        "\\u001",
+        "\\/",
+        "\\z",
+        "\",\"other\":\"",
+    ] {
         let s = format!(
             r#"{{"id":1,"results":[{{"out":"{}{tail}","status":0}}]}}"#,
             "x".repeat(512)
         );
         assert!(success_frame(1, s.as_bytes(), 1).is_none());
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn canonical_controls_are_forwarded_verbatim() {
+    for offset in 0..16 {
+        let mut text = "x".repeat(offset);
+        text.extend((0..32).map(char::from));
+        text.push_str("東京\0a\nb\0");
+        let reply = json!({"id":42,"results":[{"out":text,"status":0}]});
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        let expected = json!({"event":"done","id":42,"ok":true,"reply":reply});
+        assert_eq!(
+            success_frame(42, &bytes, 1).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
     }
 }
 
@@ -719,7 +1092,9 @@ fn batch_preserves_ids_and_rejects_late_errors() {
     let mut rows =
         json!([{"out":"x\n","status":0},{"out_hex":"00","status":0},{"out":"\"\\東京","status":0}]);
     let bytes = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
-    let frame = batch_frame(&bytes, &ids).unwrap();
+    let mut headers = [[0; 96]; BATCH];
+    let parts = batch_parts(&bytes, &ids, &mut headers).unwrap();
+    let frame = parts.concat();
     let expected = ids
         .iter()
         .enumerate()
@@ -729,13 +1104,18 @@ fn batch_preserves_ids_and_rejects_late_errors() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert_eq!(frame, expected.as_bytes());
+    assert_eq!(frame, (expected + "\n").as_bytes());
+    for sent in 0..=frame.len() {
+        let mut rest = Vec::new();
+        finish_reply(parts, sent, |bytes| rest.write_all(bytes)).unwrap();
+        assert_eq!(rest, frame[sent..]);
+    }
     rows[2]["out"] = json!("");
     let empty = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
-    assert!(batch_frame(&empty, &ids).is_some());
+    assert!(batch_parts(&empty, &ids, &mut headers).is_some());
     rows[2]["status"] = json!(1);
     let bad = serde_json::to_vec(&json!({"id":0,"results":rows})).unwrap();
-    assert!(batch_frame(&bad, &ids).is_none());
+    assert!(batch_parts(&bad, &ids, &mut headers).is_none());
 }
 
 fn read_frame(id: u32, ok: bool, rows: &[Value]) -> Option<Vec<u8>> {
@@ -911,7 +1291,7 @@ impl Runner {
     // Work is already queued. Never pull a read across a program or dependency.
     fn batch_reads(&mut self, at: usize) -> io::Result<bool> {
         let mut commands = Vec::new();
-        let mut ids = [0; 4];
+        let mut ids = [0; BATCH];
         for task in self.waiting.range(at..).take(ids.len()) {
             let Work::Read(reads) = &task.work else { break };
             let Some([cmd]) = reads.as_array().map(Vec::as_slice) else {
@@ -945,20 +1325,22 @@ impl Runner {
         }
         let reply = match self.config.core.as_mut().unwrap().decode(request, |bytes| {
             #[cfg(target_arch = "aarch64")]
-            if let Some(frame) = batch_frame(bytes, &ids[..commands.len()]) {
-                return Ok(ReadReply::Frame(frame));
+            if let Some(parts) = batch_parts(bytes, &ids[..commands.len()], &mut [[0; 96]; BATCH]) {
+                return Ok(ReadReply::Sent(send_parts(parts)));
             }
             serde_json::from_slice(bytes).map(ReadReply::Parsed)
         }) {
             #[cfg(target_arch = "aarch64")]
-            Ok(ReadReply::Frame(mut frame)) => {
+            Ok(ReadReply::Sent(result)) => {
+                result?;
                 for _ in 0..commands.len() {
                     let id = self.waiting.remove(at).unwrap().id;
                     self.outcomes.insert(id, Some(true));
                 }
-                write_frame(&mut frame)?;
                 return Ok(true);
             }
+            #[cfg(target_arch = "aarch64")]
+            Ok(ReadReply::Frame(_)) => unreachable!(),
             Ok(ReadReply::Parsed(reply)) => reply,
             Err(_) => return Ok(false),
         };
@@ -1030,6 +1412,11 @@ impl Runner {
                             Ok(ReadReply::Frame(mut frame)) => {
                                 self.outcomes.insert(id, Some(true));
                                 write_frame(&mut frame)?;
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            Ok(ReadReply::Sent(result)) => {
+                                result?;
+                                self.outcomes.insert(id, Some(true));
                             }
                             Ok(ReadReply::Parsed(reply)) => {
                                 let results = reply["results"]

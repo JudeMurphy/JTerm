@@ -40,6 +40,21 @@ static void sameScreen(Terminal *a, Terminal *b) {
 static void prefixTest(void) {
     extern size_t scan_rows(const char *, size_t, size_t, size_t, bool, size_t (*)[1025]);
     size_t offsets[1025];
+    // Cross every SIMD lane with CR, including a split pair, empty row and short tail.
+    for (int i=0; i<64; i++) {
+        char block[128];
+        memset(block, 'a', sizeof block);
+        memcpy(block+i,"\r\n\r\nxyz\r\n",9);
+        block[i+9] = 1;
+        assert(scan_rows(block,sizeof block,64,4,true,&offsets)==3);
+        assert(offsets[1]==i+2 && offsets[2]==i+4 && offsets[3]==i+9);
+        assert(scan_rows(block,i+1,64,4,false,&offsets)==0);
+        assert(scan_rows(block,i+2,64,4,false,&offsets)==1);
+    }
+    char dense[3075];
+    for (int i=0; i<1025; i++) memcpy(dense+3*i,"x\r\n",3);
+    assert(scan_rows(dense,sizeof dense,80,24,true,&offsets)==1024);
+    for (int i=0; i<=1024; i++) assert(offsets[i]==3*i);
     // A full plain row, a styled row, then a row that needs a wrap.
     for (int cols=3; cols<=257; cols++) {
         char mixed[600];
@@ -49,6 +64,21 @@ static void prefixTest(void) {
         assert(offsets[1]==cols+2 && offsets[2]==start);
         assert(scan_rows(mixed,len,cols,4,true,&offsets)==4);
         assert(offsets[3]==((1ull<<63)|(start+cols)) && offsets[4]==len);
+    }
+    // Reused labels must match at every byte, including the overlap of
+    // the first and last words. Incomplete copies must stop the scan.
+    for (int width=1; width<=40; width++) {
+        char pair[128];
+        int len=snprintf(pair,sizeof pair,"\033[32m%0*d\033[m x\r\n",width,0);
+        memcpy(pair+len,pair,len);
+        assert(scan_rows(pair,2*len,64,4,true,&offsets)==2);
+        for (int i=0; i<len-4; i++) {
+            assert(scan_rows(pair,len+i,64,4,true,&offsets)==1);
+            char save=pair[len+i];
+            pair[len+i]=1;
+            assert(scan_rows(pair,2*len,64,4,true,&offsets)==1);
+            pair[len+i]=save;
+        }
     }
     // Same label, different suffix. A changed reset must end the batch even
     // when its length is unchanged. Count the columns of the label and no SGR.
@@ -584,6 +614,16 @@ static void scrollReuse(void) {
 
 static void tests(void) {
     char buf[333];
+    // A control ends the ASCII run. Non-ASCII sends the whole span to the
+    // decoder. The first byte is already known to be printable.
+    terminalInit(&t, 2, 24);
+    for (int len=7; len<=17; len++) for (int i=1; i<len; i++) for (int c=0; c<256; c++) {
+        memset(buf+1,' ',len);
+        buf[i+1] = c;
+        int want = c >= 128 ? 0 : c < 32 || c == 127 ? i : len;
+        assert(vterm_put_ascii(t.state,buf+1,len)==want);
+    }
+    terminalFree(&t);
     for (int c=0; c<256; c++) {
         for (int i=0; i<sizeof buf; i++) {
             memset(buf, ' ', sizeof buf);
@@ -859,6 +899,37 @@ static void rowsAre(Terminal *t, const char *letters) {
     for (int row=0; letters[row]; row++) {
         uint32_t want = letters[row]=='.' ? 0 : letters[row];
         assert(terminalCell(t,row,0).chars[0]==want && terminalCell(t,row,t->cols-1).chars[0]==want);
+    }
+}
+
+// Whole SGR sequences must produce the same pen as the byte parser, even
+// across a pending wrap or when bold selects the bright foreground.
+static void splitStyles(void) {
+    for (int bright=0; bright<2; bright++) {
+        Terminal whole, bytes;
+        terminalInit(&whole,4,17);
+        terminalInit(&bytes,4,17);
+        vterm_state_set_bold_highbright(whole.state,bright);
+        vterm_state_set_bold_highbright(bytes.state,bright);
+#ifndef M4TERM_REFERENCE
+        const long blue[]={1,34};
+        assert(vterm_state_sgr(whole.state,blue,2));
+        feedText(&bytes,"\033[1;34m");
+        feedText(&whole,"\033[?6h");
+        assert(!vterm_state_sgr(whole.state,blue,2));
+        feedText(&whole,"\033[?6l");
+#endif
+        for (int n=0; n<16; n++) {
+            char s[192];
+            int fg=n<8 ? 30+n : 90+n-8;
+            int len=snprintf(s,sizeof s,"\033[%dmA\033[1;%dmB\033[%dmC\033[%dmD\033[0mE\033[%dmF\033[mG",
+                fg,fg,fg+10,fg,fg+10);
+            terminalFeed(&whole,s,len);
+            for (int i=0; i<len; i++) terminalFeed(&bytes,s+i,1);
+        }
+        sameScreen(&whole,&bytes);
+        terminalFree(&whole);
+        terminalFree(&bytes);
     }
 }
 
@@ -1154,6 +1225,25 @@ static void savedEnd(void) {
     terminalFree(&t);
 }
 
+// A short prefix with combining marks fits in history even in a wide window.
+// Its erased suffix keeps its own background across a resize.
+static void savedMarks(void) {
+    Terminal t;
+    terminalInit(&t,2,256);
+    feedText(&t,"a\314\201e\314\201\033[44m\033[K\033[0m\r\n\r\n");
+#ifndef M4TERM_REFERENCE
+    Line *line = terminalHistoryLine(&t,-1);
+    assert(line && line->widePacked==4 && line->packedCols==2);
+#endif
+    for (int row=-1; row<=0; row++) {
+        if (!row) terminalResize(&t,3,256);
+        VTermScreenCell a = terminalCell(&t,row,0), e = terminalCell(&t,row,1), last = terminalCell(&t,row,255);
+        assert(a.chars[0]=='a' && a.chars[1]==0x301 && e.chars[0]=='e' && e.chars[1]==0x301);
+        assert(!last.chars[0] && VTERM_COLOR_IS_INDEXED(&last.bg) && last.bg.indexed.idx==4);
+    }
+    terminalFree(&t);
+}
+
 // The second half of a wide character has the pen of the first. It used to keep what stood
 // there before, so a copy had a space behind a letter written over hidden text.
 static void secondHalf(void) {
@@ -1247,9 +1337,11 @@ int main(int argc, char **argv) {
     wideRows();
     gapOnUnknownRow();
     savedEnd();
+    savedMarks();
     manyPens();
     erasedTail();
     splitArguments();
+    splitStyles();
     emptyArgument();
     resetPen();
     rowsMove();

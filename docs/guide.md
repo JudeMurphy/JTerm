@@ -29,7 +29,9 @@ The Find tests measure JTerm alone and exclude keystrokes and drawing. [Run the 
 
 </details>
 
-## JTerm 1.0.1
+## JTerm 1.0.2
+
+For many simultaneous workers returning large files, drain each event stream while jobs run. If output stalls, compare private Unix socket pairs with pipes on your workload. Small reads may see no benefit.
 
 Run `jterm-jobs --version` or `jterm-exec --version` as the only argument to print the helper name and version. Neither invocation starts a job. For independent jobs, keep reading events until every accepted ID has a final result. The runner can send several queued acknowledgments in a single write. Split by newline and keep partial lines across reads. For project files use the [shared read-only MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code).
 
@@ -114,6 +116,33 @@ Drain stdout and stderr while sending requests. Closing stdin drains accepted wo
 Use `jterm-jobs --jobs 4` for programs, in-process reads or both. The default loads JCore at the first runnable `read`. `ready.jcore` means the runner accepts reads. Check `done.ok` because discovery or loading can still fail. Use `--no-jcore` to disable reads or `--jcore` to require a trusted absolute path at startup. The options conflict.
 
 For [repeated reads](#background-job-throughput), `jterm-jobs` automatically discovers the [trusted JCore installation](../Tools/Jobs/README.md#in-process-reads) at `~/.local/lib/libjcore.dylib`. When `ready.jcore` is true, send `{"op":"read","id":4,"reads":[["head","-n","1","Engine.rs"],["understand","Tools/Jobs/src","dispatch"]]}` to get text plus advisory source context. Check each result and verify references against current files.
+
+#### Many simultaneous readers on macOS
+
+For a host running dozens of private workers that return large source files, try a Unix socket pair for each runner’s event stream. Under heavy pipe use, later workers can spend more time waiting for stdout to drain. Compare with ordinary pipes on your workload first. Small requests may see no benefit.
+
+This Python example takes a trusted argument list and project directory. It creates no listening socket. The host still writes requests to a private stdin pipe. Set both socket buffers before launching the worker. If the system refuses the buffer sizes, use your ordinary pipe setup.
+
+```python
+import socket
+import subprocess
+
+def start_runner(argv, cwd):
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        # Set receive capacity first. Use only the private output channel.
+        reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+        writer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+        events = reader.makefile("rb", buffering=64 * 1024)
+        try:
+            runner = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=writer)
+        except BaseException:
+            events.close()
+            raise
+        return runner, events
+```
+
+Read the ready event from `events` and keep draining it while sending approved requests. Check each result by ID. For normal shutdown close `runner.stdin`, drain `events` to EOF, close it and check `runner.wait()`. Keep stderr separate. Each socket needs kernel memory, so measure peak memory and limit the number of workers to the actual workload.
 
 #### Search without line numbers
 

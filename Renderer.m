@@ -67,6 +67,10 @@ typedef struct {
     int font, width;
 } GlyphKey;
 typedef struct {
+    GlyphKey key;
+    uint32_t slot;
+} MarkedGlyph;
+typedef struct {
     uint64_t key;
     uint32_t slot;
 } SingleGlyph;
@@ -154,6 +158,7 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     int width, height, next, across, capacity;
     uint32_t ascii[4][128];
     SingleGlyph recent[64][4];
+    MarkedGlyph marked[32][2];
     CGContextRef bitmap;
     uint64_t version; // Changes when saved positions become invalid.
     __weak Renderer *filler;
@@ -198,6 +203,7 @@ static NSRange reuseHistory(Terminal *t, int offset, Cell *out, GridCache *cache
     version = ++versions;
     memset(ascii, 0, sizeof ascii);
     memset(recent, 0, sizeof recent);
+    memset(marked, 0, sizeof marked);
     glyphs = [NSMutableDictionary dictionary];
     next = 1;
     int side = MAX(1024, height * 24);
@@ -229,6 +235,21 @@ static inline uint32_t findGlyph(SingleGlyph *set, uint64_t key) {
     return 0;
 }
 
+// Cache the whole shaped sequence, including its font and cell width.
+// An index collision can evict a glyph but never substitute it.
+static inline MarkedGlyph *markedSet(Atlas *atlas, const uint32_t *chars, int font) {
+    return atlas->marked[(chars[0]*11 + chars[1]*2 + chars[2]*5 + font*7) & 31];
+}
+
+static inline uint32_t findMarked(const MarkedGlyph *set, const uint32_t *chars, int font, int width) {
+    for (int i=0; i<2; i++) {
+        const GlyphKey *key = &set[i].key;
+        if (key->font == font && key->width == width && !memcmp(key->chars,chars,sizeof key->chars))
+            return set[i].slot;
+    }
+    return 0;
+}
+
 // Single code points share the atlas with the full cell path. If a glyph is
 // missing, that path handles shaping, cache collisions and atlas resets.
 static BOOL paintPoints(Terminal *t, Cell *line, Atlas *atlas, int width, Codepoints points,
@@ -256,12 +277,40 @@ static BOOL paintPoints(Terminal *t, Cell *line, Atlas *atlas, int width, Codepo
         }
         line[col] = cell;
         if (wide) {
-            if (++col >= limit) return NO;
+            if (++col >= limit) break;
             if (cell.x != UINT16_MAX) cell.x += width;
             line[col] = cell;
         }
     }
     for (; col<end; col++) line[col] = base;
+    return YES;
+}
+
+// A saved run can share combining marks across different base characters.
+// The next run may begin with the trailing half of a wide glyph.
+static BOOL paintMarks(Terminal *t, Cell *line, Atlas *atlas, int width, Codepoints points,
+                       int col, int end, VTermScreenCell style) {
+    Cell base = baseCell(t,style);
+    int font = style.attrs.bold + 2*style.attrs.italic;
+    for (; col<end; col++) {
+        uint32_t ch = pointAt(points,col);
+        if (ch == UINT32_MAX) return NO;
+        bool wide = pointAt(points,col+1) == UINT32_MAX;
+        line[col] = base;
+        if (ch && ch != ' ' && !style.attrs.conceal) {
+            style.chars[0] = ch;
+            MarkedGlyph *set = markedSet(atlas,style.chars,font);
+            uint32_t slot = findMarked(set,style.chars,font,1+wide);
+            if (!slot) return NO;
+            line[col].x = (uint16_t)slot;
+            line[col].y = slot >> 16;
+            if (ch >= 0x1F000 && ch <= 0x1FAFF) line[col].style |= 16;
+        }
+        if (wide && ++col < end) {
+            line[col] = line[col-1];
+            if (line[col].x != UINT16_MAX) line[col].x += width;
+        }
+    }
     return YES;
 }
 
@@ -273,8 +322,17 @@ static BOOL paintRuns(Terminal *t, int row, Cell *line, Atlas *atlas, int width,
     VTermScreenCell style = {0};
     for (int col=0; col<t->cols; ) {
         int end = vterm_next_text_run(&runs,t->cols,&style);
+        bool marked = !end;
+        if (marked) end = vterm_next_marked_run(&runs,&style);
         if (end <= col || end > t->cols) return NO;
-        if (runs.bytes == 1) {
+        if (col && runs.bytes == 4 && pointAt(*points,col) == UINT32_MAX) {
+            line[col] = line[col-1];
+            if (line[col].x != UINT16_MAX) line[col].x += width;
+            col++;
+        }
+        if (marked) {
+            if (!paintMarks(t,line,atlas,width,*points,col,end,style)) return NO;
+        } else if (runs.bytes == 1) {
             if (!paintAscii(t,line,atlas->ascii,text,col,end,runs.used,style)) return NO;
         } else if (!paintPoints(t,line,atlas,width,*points,col,end,style)) return NO;
         col = end;
@@ -354,12 +412,21 @@ static BOOL paintRuns(Terminal *t, int row, Cell *line, Atlas *atlas, int width,
     _cellSize = NSMakeSize(_width/scale, _height/scale);
 }
 
-// Avoid allocating a dictionary key for each occurrence of a single scalar.
-// Combining sequences and collisions still use the full glyph key.
+// Avoid allocating a dictionary key for repeated scalars and combining sequences.
 - (uint32_t)glyph:(VTermScreenCell)cell {
     unsigned ch = cell.chars[0];
     int font = cell.attrs.bold + 2 * cell.attrs.italic;
-    if (cell.chars[1] || ch < 128) return [self atlasSlot:cell];
+    if (cell.chars[1]) {
+        MarkedGlyph *set = markedSet(_atlas,cell.chars,font);
+        unsigned slot = findMarked(set,cell.chars,font,cell.width);
+        if (slot) return slot;
+        slot = [self atlasSlot:cell];
+        set[1] = set[0];
+        set[0] = (MarkedGlyph){.key={.font=font,.width=cell.width},.slot=slot};
+        memcpy(set[0].key.chars,cell.chars,sizeof cell.chars);
+        return slot;
+    }
+    if (ch < 128) return [self atlasSlot:cell];
     SingleGlyph *set = glyphSet(_atlas,ch);
     uint64_t key = glyphKey(ch,font,cell.width);
     unsigned slot = findGlyph(set,key);

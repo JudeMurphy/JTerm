@@ -14,7 +14,7 @@ static inline void copy_ends(char *dst, const char *src, size_t size, size_t wid
   memcpy(dst+size-width, src+size-width, width);
 }
 
-static inline void vterm_copy_bytes(void *dst, const void *src, size_t size)
+static inline __attribute__((always_inline)) void vterm_copy_bytes(void *dst, const void *src, size_t size)
 {
   if(size <= 1) {
     if(size) *(char *)dst = *(const char *)src;
@@ -65,6 +65,8 @@ int vterm_put_ascii(VTermState *, const char *, size_t);
 int vterm_screen_resetpen(VTermState *);
 bool vterm_screen_cursor_unobserved(const VTermState *);
 bool vterm_state_return(VTermState *);
+bool vterm_state_sgr(VTermState *, const long *, int);
+bool vterm_screen_color(VTermState *, int, bool);
 void vterm_screen_invalidate_colors(VTermScreen *);
 void vterm_history_pen(const void *, bool, VTermScreenCell *);
 int vterm_put_run(VTermState *, const uint32_t *, int);

@@ -302,7 +302,9 @@ static void output(const char *s, size_t n, void *ctx) {
     }
     if (session->_outgoing.length + n > 16*1024*1024) { NSBeep(); return; }
     [session->_outgoing appendBytes:s length:n];
-    [session writeReady];
+    // After EAGAIN the write source will drain small queued replies together.
+    // Keep trying synchronously for large pastes as the queue grows.
+    if (!session->_writer || session->_outgoing.length >= 65536) [session writeReady];
 }
 
 - (void)send:(NSString *)string {

@@ -240,7 +240,7 @@ static void merge_damage(VTermScreen *screen, VTermRect rect)
     (*screen->callbacks->damage)(emit, screen->cbdata);
 }
 
-static inline void damagerect(VTermScreen *screen, VTermRect rect)
+static inline __attribute__((always_inline)) void damagerect(VTermScreen *screen, VTermRect rect)
 {
   if(screen->callbacks && screen->callbacks->damage)
     merge_damage(screen, rect);
@@ -296,6 +296,25 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   damagerect(screen, rect);
 
   return 1;
+}
+
+// ANSI 30–37 and 40–47 have bright variants 60 higher. Only a foreground
+// change can replace the intermediate brightening of SGR 1.
+__attribute__((always_inline)) bool vterm_screen_color(VTermState *state, int code, bool bold)
+{
+  VTermScreen *screen = state->vt->screen;
+  bool bright = code >= 90;
+  if(bright) code -= 60;
+  bool bg = code >= 40;
+  unsigned index = code - (bg ? 40 : 30);
+  if(index > 7 || (bold && bg)) return false;
+  if(bold) screen->pen.bold = state->pen.bold = 1;
+  if(bright || (!bg && state->pen.bold && state->bold_is_highbright)) index += 8;
+  VTermColor *color = bg ? &state->pen.bg : &state->pen.fg;
+  vterm_color_indexed(color, index);
+  if(bg) screen->pen.bg = *color;
+  else screen->pen.fg = *color;
+  return true;
 }
 
 // What the twelve attribute callbacks of a reset do, at once.
@@ -370,8 +389,16 @@ int vterm_put_ascii(VTermState *state, const char *bytes, size_t len)
   size_t room = screen->cols - p.col;
   size_t span = len < room ? len : room;
   int n = 1; // on_text already checked the first byte
-  if(span >= 8)
-    n = ascii_run(bytes, span);
+  if(span >= 8) {
+    // Check a short style run before calling the full scanner. Both Mac
+    // targets are little-endian. Carries and borrows only propagate
+    // beyond an already invalid byte.
+    uint64_t word;
+    memcpy(&word, bytes, sizeof word);
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    uint64_t stop = (word | (word - 32*ones) | (word + ones)) & (128*ones);
+    n = stop ? __builtin_ctzll(stop) / 8 : 8 + ascii_run(bytes+8, span-8);
+  }
   else
     while(n < span && (unsigned char)(bytes[n]-' ') < 95) n++;
   if(!n || (n < len && (bytes[n] & 0x80))) return 0;
@@ -1585,6 +1612,20 @@ int vterm_next_text_run(VTermTextRuns *runs, int cols, VTermScreenCell *style)
   vterm_history_pen(runs->blank, runs->reverse, style);
   runs->blank = NULL;
   return cols;
+}
+
+// Only saved 32-bit runs can contain combining marks. The first word
+// is the exclusive end column. The row holds the first scalar of each cell.
+int vterm_next_marked_run(VTermTextRuns *runs, VTermScreenCell *style)
+{
+  if(!runs->count || runs->bytes != 4) return 0;
+  ScreenCell run;
+  memcpy(&run, runs->saved, sizeof run);
+  if(!run.chars[1]) return 0;
+  vterm_history_cell(&run, 0, 1, runs->reverse, style);
+  runs->saved += sizeof run;
+  runs->count--;
+  return run.chars[0];
 }
 
 int vterm_screen_blank_start(const VTermScreen *screen, int row)

@@ -301,6 +301,27 @@ static bool state_parser_active(const VTermState *state)
          vt->parser.state == NORMAL && !vt->parser.in_esc;
 }
 
+// Only a complete plain SGR with the built-in callbacks can skip the
+// CSI dispatch and cursor clamping. Split sequences keep the byte parser.
+__attribute__((always_inline)) bool vterm_state_sgr(VTermState *state, const long *args, int count)
+{
+  if(!state || !state_parser_active(state) || !vterm_screen_cursor_unobserved(state) ||
+     state->mode.origin || (unsigned)state->pos.row >= (unsigned)state->rows ||
+     (unsigned)state->pos.col >= THISROWWIDTH(state))
+    return false;
+  bool bold = count == 2 && args[0] == 1;
+  if(count == 1 || bold) {
+    long code = args[count-1];
+    if(code >= 30 && code <= 107 && vterm_screen_color(state, code, bold))
+      return true;
+  }
+  if(count == 1 && (!args[0] || args[0] == CSI_ARG_MISSING))
+    vterm_state_resetpen(state);
+  else
+    vterm_state_setpen(state, args, count);
+  return true;
+}
+
 bool vterm_state_return(VTermState *state)
 {
   if(!state || !state_parser_active(state) || !vterm_screen_cursor_unobserved(state))

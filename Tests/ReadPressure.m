@@ -57,11 +57,22 @@ static ssize_t takeBlock(int fd, char *bytes, size_t size) {
     return n;
 }
 
+static BOOL stall;
+static int blocked;
+static ssize_t testWrite(int fd, const void *p, size_t n) {
+    if (!stall) return write(fd,p,n);
+    blocked++;
+    errno = EAGAIN;
+    return -1;
+}
+
+#define write(fd,p,n) testWrite(fd,p,n)
 #define kqueue() openQueue()
 #define forkpty(master,...) connectReader(master)
 #define kevent(q,ch,n,ev,count,limit) holdRefill(count)
 #define read(fd,bytes,size) takeBlock(fd,bytes,size)
 #include "../Session.m"
+#undef write
 
 @interface Probe : Session
 @property(nonatomic,strong) NSMutableData *received;
@@ -111,6 +122,25 @@ int main(void) {
             }
         }
         assert(queues == 1);
+        // Once a write source is armed, extra keys must not retry the stalled PTY.
+        stall = YES;
+        [sessions[3] send:@"first"];
+        int attempts = blocked;
+        assert(attempts > 0);
+        [sessions[3] send:@"second"];
+        assert(blocked == attempts);
+        stall = NO;
+        char keys[11];
+        size_t received = 0;
+        while (received < sizeof keys) {
+            ssize_t n = recv(peers[3],keys+received,sizeof keys-received,MSG_DONTWAIT);
+            if (n > 0) received += n;
+            else {
+                assert(n == -1 && errno == EAGAIN);
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true);
+            }
+        }
+        assert(memcmp(keys,"firstsecond",sizeof keys) == 0);
         for (int i=1; i<3; i++) {
             assert(write(peers[i],row,sizeof row) == sizeof row);
             if (i == 1) dispatch_semaphore_wait(entered,DISPATCH_TIME_FOREVER);

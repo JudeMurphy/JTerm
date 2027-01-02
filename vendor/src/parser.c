@@ -32,6 +32,11 @@ static void do_csi(VTerm *vt, char command)
   }
 #endif
 
+#ifndef M4TERM_REFERENCE
+  if(command == 'm' && !vt->parser.v.csi.leaderlen && !vt->parser.intermedlen &&
+     vterm_state_sgr(vt->state, vt->parser.v.csi.args, vt->parser.v.csi.argi))
+    return;
+#endif
   if(vt->parser.callbacks && vt->parser.callbacks->csi)
     if((*vt->parser.callbacks->csi)(
           vt->parser.v.csi.leaderlen ? vt->parser.v.csi.leader : NULL, 
